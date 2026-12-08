@@ -4,9 +4,12 @@
 package attest
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/policylabs/collector"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -186,4 +189,174 @@ func TestCreateSourceProvenanceWithPreviousProvenance(t *testing.T) {
 	protected := provenance.GetControl(pred, slsa.SLSA_SOURCE_SCS_PROTECTED_REFS.String())
 	require.NotNil(t, protected)
 	require.Equal(t, now.Unix(), protected.GetSince().AsTime().Unix())
+}
+
+func TestPreviousProvenance(t *testing.T) {
+	// Not parallel: it shortens the package's poll interval.
+	origPoll := attestationPoll
+	attestationPoll = time.Millisecond
+	t.Cleanup(func() { attestationPoll = origPoll })
+
+	branch := &models.Branch{Name: "main", Repository: &models.Repository{}}
+	prov := &provenance.SourceProvenancePred{Branch: "refs/heads/main"}
+
+	// The poll itself, as the wait for the VSA of a tagged commit uses it.
+	t.Run("wait-for-attestation", func(t *testing.T) {
+		attester := &Attester{}
+
+		calls := 0
+		found, err := attester.waitForAttestation(t.Context(), branch, time.Second, func() (bool, error) {
+			calls++
+			return calls == 3, nil
+		})
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, 3, calls)
+
+		// The wait ends without it
+		found, err = attester.waitForAttestation(t.Context(), branch, 20*time.Millisecond, func() (bool, error) {
+			return false, nil
+		})
+		require.NoError(t, err)
+		require.False(t, found)
+
+		// No wait, no reads
+		calls = 0
+		found, err = attester.waitForAttestation(t.Context(), branch, 0, func() (bool, error) {
+			calls++
+			return true, nil
+		})
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Equal(t, 0, calls)
+
+		_, err = attester.waitForAttestation(t.Context(), branch, time.Second, func() (bool, error) {
+			return false, errors.New("store is down")
+		})
+		require.ErrorContains(t, err, "store is down")
+	})
+
+	// Every read of a wait has to reach the stores: the cached agent is gone.
+	t.Run("wait-drops-the-cached-collector", func(t *testing.T) {
+		repo := &models.Repository{Hostname: "github.com", Path: "org/repo"}
+		cached := &models.Branch{Name: "main", Repository: repo}
+		attester := &Attester{collectors: map[string]*collector.Agent{repo.GetHttpURL(): {}}}
+
+		_, err := attester.waitForAttestation(t.Context(), cached, time.Second, func() (bool, error) {
+			return true, nil
+		})
+		require.NoError(t, err)
+		require.Empty(t, attester.collectors)
+	})
+
+	// root <- before <- prev <- (the commit being attested)
+	history := func(_ context.Context, _ *models.Branch, c *models.Commit) (*models.Commit, error) {
+		switch c.SHA {
+		case "prev":
+			return &models.Commit{SHA: "before"}, nil
+		case "before":
+			return &models.Commit{SHA: "root"}, nil
+		default:
+			return nil, errors.New("there is no commit earlier")
+		}
+	}
+
+	// lookupOf returns a lookup that serves the provenance of the commits in
+	// attested. A commit mapped to n > 0 only has it from its nth lookup on.
+	lookupOf := func(attested map[string]int) (provenanceLookup, map[string]int) {
+		calls := map[string]int{}
+		return func(_ context.Context, c *models.Commit) (*provenance.SourceProvenancePred, error) {
+			calls[c.SHA]++
+			after, ok := attested[c.SHA]
+			if !ok || calls[c.SHA] < after {
+				return nil, nil
+			}
+			return prov, nil
+		}, calls
+	}
+
+	newAttester := func(wait time.Duration) (*Attester, *modelsfakes.FakeVcsBackend) {
+		backend := &modelsfakes.FakeVcsBackend{}
+		backend.GetPreviousCommitStub = history
+		return &Attester{
+			backend: backend,
+			Options: AttesterOptions{PreviousProvenanceWait: wait},
+		}, backend
+	}
+
+	t.Run("previous-attested", func(t *testing.T) {
+		attester, backend := newAttester(time.Second)
+		lookup, calls := lookupOf(map[string]int{"prev": 1})
+		pred, err := attester.previousProvenance(t.Context(), branch, &models.Commit{SHA: "prev"}, lookup)
+		require.NoError(t, err)
+		require.NotNil(t, pred)
+		// Nothing else is looked at
+		require.Equal(t, 1, calls["prev"])
+		require.Equal(t, 0, backend.GetPreviousCommitCallCount())
+	})
+
+	t.Run("no-chain-yet", func(t *testing.T) {
+		attester, _ := newAttester(time.Second)
+		lookup, calls := lookupOf(map[string]int{})
+		pred, err := attester.previousProvenance(t.Context(), branch, &models.Commit{SHA: "prev"}, lookup)
+		require.NoError(t, err)
+		require.Nil(t, pred)
+		// A new chain starts without waiting
+		require.Equal(t, 1, calls["prev"])
+	})
+
+	t.Run("previous-is-first-commit", func(t *testing.T) {
+		attester, _ := newAttester(time.Second)
+		lookup, _ := lookupOf(map[string]int{})
+		pred, err := attester.previousProvenance(t.Context(), branch, &models.Commit{SHA: "root"}, lookup)
+		require.NoError(t, err)
+		require.Nil(t, pred)
+	})
+
+	t.Run("previous-shows-up", func(t *testing.T) {
+		attester, _ := newAttester(time.Second)
+		// The provenance of prev is there the third time it is looked for
+		lookup, calls := lookupOf(map[string]int{"before": 1, "prev": 3})
+		pred, err := attester.previousProvenance(t.Context(), branch, &models.Commit{SHA: "prev"}, lookup)
+		require.NoError(t, err)
+		require.NotNil(t, pred)
+		require.Equal(t, 3, calls["prev"])
+	})
+
+	t.Run("previous-never-shows-up", func(t *testing.T) {
+		attester, _ := newAttester(20 * time.Millisecond)
+		lookup, calls := lookupOf(map[string]int{"before": 1})
+		pred, err := attester.previousProvenance(t.Context(), branch, &models.Commit{SHA: "prev"}, lookup)
+		require.ErrorContains(t, err, "previous commit prev has no provenance")
+		require.Nil(t, pred)
+		require.Greater(t, calls["prev"], 1)
+	})
+
+	t.Run("no-wait", func(t *testing.T) {
+		attester, _ := newAttester(0)
+		lookup, calls := lookupOf(map[string]int{"before": 1})
+		_, err := attester.previousProvenance(t.Context(), branch, &models.Commit{SHA: "prev"}, lookup)
+		require.Error(t, err)
+		require.Equal(t, 1, calls["prev"])
+	})
+
+	t.Run("context-done", func(t *testing.T) {
+		attester, _ := newAttester(time.Minute)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		lookup, _ := lookupOf(map[string]int{"before": 1})
+		_, err := attester.previousProvenance(ctx, branch, &models.Commit{SHA: "prev"}, lookup)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("lookup-fails", func(t *testing.T) {
+		attester, _ := newAttester(time.Second)
+		_, err := attester.previousProvenance(
+			t.Context(), branch, &models.Commit{SHA: "prev"},
+			func(context.Context, *models.Commit) (*provenance.SourceProvenancePred, error) {
+				return nil, errors.New("store is down")
+			},
+		)
+		require.ErrorContains(t, err, "store is down")
+	})
 }

@@ -153,6 +153,45 @@ func (a *Attester) getCollector(branch *models.Branch) (*collector.Agent, error)
 	return agent, nil
 }
 
+// forgetCollector drops the collector agent memoized for the repository of the
+// branch, and with it its cache. The cache keeps all the attestations it read
+// for a commit: once a commit has any, new ones do not show up in later reads.
+// Call it before reading again a commit whose attestations are being waited
+// for.
+func (a *Attester) forgetCollector(branch *models.Branch) {
+	a.collectorMtx.Lock()
+	defer a.collectorMtx.Unlock()
+	delete(a.collectors, branch.Repository.GetHttpURL())
+}
+
+// attestationPoll is the time between two looks at the attestation stores
+// while waiting for an attestation. A variable so tests do not wait.
+var attestationPoll = 10 * time.Second
+
+// waitForAttestation calls check every attestationPoll until it reports the
+// attestation was found, it fails, or the wait is over. Each call to check
+// reads the stores anew. It returns false when the wait ends without the
+// attestation.
+func (a *Attester) waitForAttestation(
+	ctx context.Context, branch *models.Branch, wait time.Duration, check func() (bool, error),
+) (bool, error) {
+	deadline := time.Now().Add(wait)
+	for time.Now().Add(attestationPoll).Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(attestationPoll):
+		}
+
+		a.forgetCollector(branch)
+		found, err := check()
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
 // GetRevisionVSA returns a revision's VSA attestation
 func (a *Attester) GetRevisionVSA(ctx context.Context, branch *models.Branch, revision models.Revision) (attestation.Envelope, *vsa.VerificationSummary, error) {
 	if revision.GetCommit() == nil {
@@ -317,10 +356,78 @@ func earliestSince(cur, prev *timestamppb.Timestamp) *timestamppb.Timestamp {
 	}
 }
 
+// provenanceLookup returns the provenance of a commit, nil when it has none.
+type provenanceLookup func(context.Context, *models.Commit) (*provenance.SourceProvenancePred, error)
+
+// previousProvenance returns the provenance of prevCommit, the commit before
+// the one being attested, to continue the provenance chain from it.
+//
+// When prevCommit has no provenance there are two cases, told apart by the
+// commit before it:
+//
+//   - That commit has no provenance either (or there is no such commit): the
+//     branch has no provenance chain yet. nil is returned and the caller
+//     starts one.
+//   - That commit has provenance: the branch has a chain and prevCommit is
+//     missing from it. Most likely it is being attested right now by another
+//     run, as when two pushes follow each other closely, so its provenance is
+//     waited for. When it does not show up in time an error is returned:
+//     going on would silently start the chain over and lose the dates the
+//     controls have been in place since.
+func (a *Attester) previousProvenance(
+	ctx context.Context, branch *models.Branch, prevCommit *models.Commit, lookup provenanceLookup,
+) (*provenance.SourceProvenancePred, error) {
+	pred, err := lookup(ctx, prevCommit)
+	if err != nil || pred != nil {
+		return pred, err
+	}
+
+	// Is there a chain prevCommit should be part of?
+	beforePrev, err := a.backend.GetPreviousCommit(ctx, branch, prevCommit)
+	if err != nil || beforePrev == nil || beforePrev.SHA == "" {
+		// There is no commit before it, or it is one we cannot tell the
+		// previous commit of (a merge we do not attest, for example). Either
+		// way no chain leads here.
+		Debugf("no commit to look for a provenance chain before %s: %v", prevCommit.SHA, err)
+		return nil, nil
+	}
+	chain, err := lookup(ctx, beforePrev)
+	if err != nil {
+		return nil, err
+	}
+	if chain == nil {
+		return nil, nil
+	}
+
+	log.Printf(
+		"Commit %s has no provenance yet but the one before it (%s) does, waiting up to %s for it",
+		prevCommit.SHA, beforePrev.SHA, a.Options.PreviousProvenanceWait,
+	)
+
+	found, err := a.waitForAttestation(ctx, branch, a.Options.PreviousProvenanceWait, func() (bool, error) {
+		var err error
+		pred, err = lookup(ctx, prevCommit)
+		return pred != nil, err
+	})
+	if err != nil || found {
+		return pred, err
+	}
+
+	return nil, fmt.Errorf(
+		"previous commit %s has no provenance after waiting %s, but the commit before it (%s) does: "+
+			"attest it first, or attest it together with this one as a commit range starting at %s",
+		prevCommit.SHA, a.Options.PreviousProvenanceWait, beforePrev.SHA, beforePrev.SHA,
+	)
+}
+
 // CreateSourceProvenance creates the provenance statement of a commit. The
 // since dates of its controls are carried over from the provenance of the
 // previous commit, when it has one. That provenance is read from the
 // attestation stores unless it is passed with WithPreviousProvenance.
+//
+// When the previous commit has no provenance but the branch has a provenance
+// chain, its provenance is waited for (see AttesterOptions) and the call fails
+// when it does not show up. See previousProvenance.
 func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Branch, commit *models.Commit, fn ...ProvenanceOption) (*intoto.Statement, error) {
 	opts := &provenanceOptions{}
 	for _, f := range fn {
@@ -345,7 +452,12 @@ func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Br
 	// otherwise look for it in the attestation stores.
 	prevProvPred := opts.prevProvenance
 	if prevProvPred == nil {
-		prevProvPred, err = a.GetRevisionProvenance(ctx, branch, prevCommit)
+		prevProvPred, err = a.previousProvenance(
+			ctx, branch, prevCommit,
+			func(ctx context.Context, c *models.Commit) (*provenance.SourceProvenancePred, error) {
+				return a.GetRevisionProvenance(ctx, branch, c)
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -354,8 +466,8 @@ func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Br
 	// No prior provenance found, so we just go with current.
 	// if prevProvStmt == nil || prevProvPred == nil {
 	if prevProvPred == nil {
-		// This is expected on the first commit attested in a branch. Anywhere
-		// else it means the chain of provenance was broken, make it visible.
+		// This is the first commit attested in the branch, or the first one
+		// after commits that were not attested.
 		log.Printf(
 			"No provenance found on previous commit %s, starting a new provenance chain at %s",
 			prevCommit.SHA, commit.SHA,
@@ -406,11 +518,29 @@ func (a *Attester) CreateTagProvenance(ctx context.Context, branch *models.Branc
 		return nil, fmt.Errorf("error fetching VSA when creating tag provenance %w", err)
 	}
 
+	// When a tag is pushed together with its commit, the commit may still be
+	// in the process of being attested: give its VSA some time to show up.
+	if vsaAtt == nil && a.Options.TaggedCommitVSAWait > 0 {
+		log.Printf(
+			"Tagged commit %s has no VSA yet, waiting up to %s for it",
+			tag.Commit.SHA, a.Options.TaggedCommitVSAWait,
+		)
+		_, err = a.waitForAttestation(ctx, branch, a.Options.TaggedCommitVSAWait, func() (bool, error) {
+			var err error
+			vsaAtt, vsaPred, err = a.GetRevisionVSA(ctx, branch, tag.Commit)
+			return vsaAtt != nil, err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error waiting for the VSA of the tagged commit: %w", err)
+		}
+	}
+
 	if vsaAtt == nil {
 		// TODO: If there's not a VSA, should we still issue provenance?
-		// No VSA for the tagged commit: return a nil statement so the caller can
-		// report it. This usually means the commit's source provenance was never
-		// generated (or could not be read) before the tag was created.
+		// No VSA for the tagged commit, even after waiting for it: return a
+		// nil statement so the caller can report it. This usually means the
+		// commit's source provenance was never generated (or could not be
+		// read).
 		Debugf("no VSA found for tagged commit %s, cannot build tag provenance", tag.Commit.SHA)
 		return nil, nil
 	}
