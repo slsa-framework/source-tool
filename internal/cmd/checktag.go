@@ -23,7 +23,6 @@ type checkTagOptions struct {
 	outputSignedBundle   string
 	outputUnsignedBundle string
 	useLocalPolicy       string
-	vsaRetries           uint8
 }
 
 func (cto *checkTagOptions) Validate() error {
@@ -44,7 +43,13 @@ func (cto *checkTagOptions) AddFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().StringVar(&cto.outputSignedBundle, "output_signed_bundle", "", "The path to write a bundle of signed attestations.")
 	cmd.PersistentFlags().StringVar(&cto.outputUnsignedBundle, "output_unsigned_bundle", "", "The path to write a bundle of unsigned attestations.")
 	cmd.PersistentFlags().StringVar(&cto.useLocalPolicy, "use_local_policy", "", "UNSAFE: Use the policy at this local path instead of the official one.")
-	cmd.PersistentFlags().Uint8Var(&cto.vsaRetries, "retries", 3, "Number of times to retry fetching the commit's VSA")
+
+	// The flag never had an effect. It is still accepted to not break the
+	// callers that set it.
+	cmd.PersistentFlags().Uint8("retries", 3, "")
+	cmd.PersistentFlags().MarkDeprecated( //nolint:errcheck,gosec
+		"retries", "it has no effect: sourcetool waits for the VSA of the tagged commit on its own",
+	)
 
 	// Hidden alias for backwards compatibility with the old --tag_name flag.
 	cmd.PersistentFlags().StringVar(&cto.tag, "tag_name", "", "Git tag within the repository")
