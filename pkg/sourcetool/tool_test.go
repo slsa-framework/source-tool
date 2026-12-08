@@ -4,7 +4,9 @@
 package sourcetool
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -479,4 +481,126 @@ func TestOnboardRepositoryWithResults(t *testing.T) {
 		require.Empty(t, results)
 		require.Equal(t, 1, backend.ConfigureControlsCallCount())
 	})
+}
+
+func TestListRangeCommits(t *testing.T) {
+	t.Parallel()
+
+	branch := &models.Branch{Name: "main", Repository: &models.Repository{}}
+
+	// historyBackend returns a backend serving a first-parent history, given
+	// as a map of each commit to the one before it.
+	historyBackend := func(history map[string]string) *modelsfakes.FakeVcsBackend {
+		backend := &modelsfakes.FakeVcsBackend{}
+		backend.GetPreviousCommitStub = func(_ context.Context, _ *models.Branch, c *models.Commit) (*models.Commit, error) {
+			prev, ok := history[c.SHA]
+			if !ok {
+				return nil, fmt.Errorf("there is no commit earlier than %s", c.SHA)
+			}
+			return &models.Commit{SHA: prev}, nil
+		}
+		return backend
+	}
+
+	shas := func(commits []*models.Commit) []string {
+		ret := make([]string, 0, len(commits))
+		for _, c := range commits {
+			ret = append(ret, c.SHA)
+		}
+		return ret
+	}
+
+	// root <- p <- a <- b <- c
+	history := map[string]string{"c": "b", "b": "a", "a": "p", "p": "root"}
+
+	t.Run("oldest-first", func(t *testing.T) {
+		t.Parallel()
+		tool := &Tool{backend: historyBackend(history)}
+		commits, err := tool.listRangeCommits(
+			t.Context(), branch, &models.Commit{SHA: "p"}, &models.Commit{SHA: "c"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, []string{"a", "b", "c"}, shas(commits))
+	})
+
+	t.Run("single-commit", func(t *testing.T) {
+		t.Parallel()
+		tool := &Tool{backend: historyBackend(history)}
+		commits, err := tool.listRangeCommits(
+			t.Context(), branch, &models.Commit{SHA: "b"}, &models.Commit{SHA: "c"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, []string{"c"}, shas(commits))
+	})
+
+	t.Run("since-not-in-history", func(t *testing.T) {
+		t.Parallel()
+		tool := &Tool{backend: historyBackend(history)}
+		_, err := tool.listRangeCommits(
+			t.Context(), branch, &models.Commit{SHA: "elsewhere"}, &models.Commit{SHA: "c"},
+		)
+		require.Error(t, err)
+	})
+
+	t.Run("too-many-commits", func(t *testing.T) {
+		t.Parallel()
+		long := map[string]string{}
+		for i := range maxRangeCommits + 1 {
+			long[fmt.Sprintf("c%d", i+1)] = fmt.Sprintf("c%d", i)
+		}
+		backend := historyBackend(long)
+		tool := &Tool{backend: backend}
+
+		// The whole range fits
+		commits, err := tool.listRangeCommits(
+			t.Context(), branch, &models.Commit{SHA: "c1"}, &models.Commit{SHA: fmt.Sprintf("c%d", maxRangeCommits+1)},
+		)
+		require.NoError(t, err)
+		require.Len(t, commits, maxRangeCommits)
+
+		// One more does not
+		_, err = tool.listRangeCommits(
+			t.Context(), branch, &models.Commit{SHA: "c0"}, &models.Commit{SHA: fmt.Sprintf("c%d", maxRangeCommits+1)},
+		)
+		require.ErrorContains(t, err, "was not found in the last")
+	})
+
+	t.Run("empty-range", func(t *testing.T) {
+		t.Parallel()
+		backend := historyBackend(history)
+		tool := &Tool{backend: backend}
+		_, err := tool.listRangeCommits(
+			t.Context(), branch, &models.Commit{SHA: "c"}, &models.Commit{SHA: "c"},
+		)
+		require.Error(t, err)
+		require.Equal(t, 0, backend.GetPreviousCommitCallCount())
+	})
+
+	t.Run("missing-ends", func(t *testing.T) {
+		t.Parallel()
+		tool := &Tool{backend: historyBackend(history)}
+		for _, tc := range []struct{ since, tip *models.Commit }{
+			{nil, &models.Commit{SHA: "c"}},
+			{&models.Commit{SHA: "p"}, nil},
+			{&models.Commit{}, &models.Commit{SHA: "c"}},
+			{&models.Commit{SHA: "p"}, &models.Commit{}},
+		} {
+			_, err := tool.listRangeCommits(t.Context(), branch, tc.since, tc.tip)
+			require.Error(t, err)
+		}
+	})
+}
+
+// Invalid options must fail before the history is walked.
+func TestAttestCommitRangeNothingToGenerate(t *testing.T) {
+	t.Parallel()
+	backend := &modelsfakes.FakeVcsBackend{}
+	tool := &Tool{backend: backend}
+	_, err := tool.AttestCommitRange(
+		t.Context(), &models.Branch{Name: "main", Repository: &models.Repository{}},
+		&models.Commit{SHA: "p"}, &models.Commit{SHA: "c"},
+		WithProvenance(false), WithVSA(false),
+	)
+	require.Error(t, err)
+	require.Equal(t, 0, backend.GetPreviousCommitCallCount())
 }

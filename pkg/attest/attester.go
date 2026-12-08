@@ -190,6 +190,10 @@ type provenanceOptions struct {
 	// vsaIssued is true when a VSA for the commit is generated together
 	// with the provenance.
 	vsaIssued bool
+
+	// prevProvenance is the provenance of the previous commit. When set it
+	// is used as is, the attestation stores are not queried for it.
+	prevProvenance *provenance.SourceProvenancePred
 }
 
 // ProvenanceOption is a functional option for CreateSourceProvenance.
@@ -201,6 +205,17 @@ type ProvenanceOption func(*provenanceOptions)
 func WithVSAIssued(yesno bool) ProvenanceOption {
 	return func(o *provenanceOptions) {
 		o.vsaIssued = yesno
+	}
+}
+
+// WithPreviousProvenance hands the attester the provenance of the previous
+// commit, instead of having it read from the attestation stores. Use it when
+// attesting several commits in a row: the provenance of each one was just
+// generated and the stores may not return it yet, or may never have it when
+// the attestations are not pushed.
+func WithPreviousProvenance(pred *provenance.SourceProvenancePred) ProvenanceOption {
+	return func(o *provenanceOptions) {
+		o.prevProvenance = pred
 	}
 }
 

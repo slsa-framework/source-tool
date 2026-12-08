@@ -11,6 +11,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/slsa-framework/source-tool/pkg/provenance"
+	"github.com/slsa-framework/source-tool/pkg/slsa"
+	"github.com/slsa-framework/source-tool/pkg/sourcetool/models"
+	"github.com/slsa-framework/source-tool/pkg/sourcetool/models/modelsfakes"
 )
 
 // The predicate getters must read statements issued under the current v1
@@ -132,4 +135,55 @@ func TestEarliestSince(t *testing.T) {
 			require.True(t, tc.expect.AsTime().Equal(got.AsTime()), "got %v", got.AsTime())
 		})
 	}
+}
+
+// When several commits are attested in a row, the provenance of each one is
+// handed over to the next: it must be used instead of what the stores have.
+func TestCreateSourceProvenanceWithPreviousProvenance(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	earlier := now.Add(-48 * time.Hour)
+
+	backend := &modelsfakes.FakeVcsBackend{}
+	backend.GetPreviousCommitReturns(&models.Commit{SHA: "parent"}, nil)
+	backend.GetBranchControlsAtCommitReturns(&slsa.ControlSet{
+		Controls: []*slsa.Control{
+			{Name: slsa.SLSA_SOURCE_SCS_CONTINUITY, State: slsa.StateActive, Since: &now},
+			{Name: slsa.SLSA_SOURCE_SCS_PROTECTED_REFS, State: slsa.StateActive, Since: &now},
+		},
+	}, nil)
+
+	// No stores are configured: the previous provenance can only come from
+	// the option.
+	attester := &Attester{backend: backend}
+	branch := &models.Branch{
+		Name:       "main",
+		Repository: &models.Repository{Hostname: "github.com", Path: "org/repo"},
+	}
+
+	prev := &provenance.SourceProvenancePred{}
+	provenance.AddControl(prev, &provenance.Control{
+		Name:  slsa.SLSA_SOURCE_SCS_CONTINUITY.String(),
+		Since: timestamppb.New(earlier),
+	})
+
+	stmt, err := attester.CreateSourceProvenance(
+		t.Context(), branch, &models.Commit{SHA: "child"}, WithPreviousProvenance(prev),
+	)
+	require.NoError(t, err)
+
+	pred, err := GetSourceProvPred(stmt)
+	require.NoError(t, err)
+	require.Equal(t, "parent", pred.GetPrevCommit())
+
+	// The control in the previous provenance keeps its date
+	continuity := provenance.GetControl(pred, slsa.SLSA_SOURCE_SCS_CONTINUITY.String())
+	require.NotNil(t, continuity)
+	require.Equal(t, earlier.Unix(), continuity.GetSince().AsTime().Unix())
+
+	// ... the one it does not have starts now.
+	protected := provenance.GetControl(pred, slsa.SLSA_SOURCE_SCS_PROTECTED_REFS.String())
+	require.NotNil(t, protected)
+	require.Equal(t, now.Unix(), protected.GetSince().AsTime().Unix())
 }

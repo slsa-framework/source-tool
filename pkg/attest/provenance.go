@@ -319,7 +319,8 @@ func earliestSince(cur, prev *timestamppb.Timestamp) *timestamppb.Timestamp {
 
 // CreateSourceProvenance creates the provenance statement of a commit. The
 // since dates of its controls are carried over from the provenance of the
-// previous commit, when it has one.
+// previous commit, when it has one. That provenance is read from the
+// attestation stores unless it is passed with WithPreviousProvenance.
 func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Branch, commit *models.Commit, fn ...ProvenanceOption) (*intoto.Statement, error) {
 	opts := &provenanceOptions{}
 	for _, f := range fn {
@@ -340,9 +341,14 @@ func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Br
 		return nil, fmt.Errorf("creating provenance predicate: %w", err)
 	}
 
-	prevProvPred, err := a.GetRevisionProvenance(ctx, branch, prevCommit)
-	if err != nil {
-		return nil, err
+	// The caller may already have the provenance of the previous commit,
+	// otherwise look for it in the attestation stores.
+	prevProvPred := opts.prevProvenance
+	if prevProvPred == nil {
+		prevProvPred, err = a.GetRevisionProvenance(ctx, branch, prevCommit)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// No prior provenance found, so we just go with current.
