@@ -153,6 +153,45 @@ func (a *Attester) getCollector(branch *models.Branch) (*collector.Agent, error)
 	return agent, nil
 }
 
+// forgetCollector drops the collector agent memoized for the repository of the
+// branch, and with it its cache. The cache keeps all the attestations it read
+// for a commit: once a commit has any, new ones do not show up in later reads.
+// Call it before reading again a commit whose attestations are being waited
+// for.
+func (a *Attester) forgetCollector(branch *models.Branch) {
+	a.collectorMtx.Lock()
+	defer a.collectorMtx.Unlock()
+	delete(a.collectors, branch.Repository.GetHttpURL())
+}
+
+// attestationPoll is the time between two looks at the attestation stores
+// while waiting for an attestation. A variable so tests do not wait.
+var attestationPoll = 10 * time.Second
+
+// waitForAttestation calls check every attestationPoll until it reports the
+// attestation was found, it fails, or the wait is over. Each call to check
+// reads the stores anew. It returns false when the wait ends without the
+// attestation.
+func (a *Attester) waitForAttestation(
+	ctx context.Context, branch *models.Branch, wait time.Duration, check func() (bool, error),
+) (bool, error) {
+	deadline := time.Now().Add(wait)
+	for time.Now().Add(attestationPoll).Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(attestationPoll):
+		}
+
+		a.forgetCollector(branch)
+		found, err := check()
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
 // GetRevisionVSA returns a revision's VSA attestation
 func (a *Attester) GetRevisionVSA(ctx context.Context, branch *models.Branch, revision models.Revision) (attestation.Envelope, *vsa.VerificationSummary, error) {
 	if revision.GetCommit() == nil {
@@ -317,11 +356,6 @@ func earliestSince(cur, prev *timestamppb.Timestamp) *timestamppb.Timestamp {
 	}
 }
 
-// previousProvenancePoll is the time between two looks at the attestation
-// stores while waiting for the provenance of the previous commit. A variable
-// so tests do not wait.
-var previousProvenancePoll = 10 * time.Second
-
 // provenanceLookup returns the provenance of a commit, nil when it has none.
 type provenanceLookup func(context.Context, *models.Commit) (*provenance.SourceProvenancePred, error)
 
@@ -370,18 +404,13 @@ func (a *Attester) previousProvenance(
 		prevCommit.SHA, beforePrev.SHA, a.Options.PreviousProvenanceWait,
 	)
 
-	deadline := time.Now().Add(a.Options.PreviousProvenanceWait)
-	for time.Now().Add(previousProvenancePoll).Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(previousProvenancePoll):
-		}
-
+	found, err := a.waitForAttestation(ctx, branch, a.Options.PreviousProvenanceWait, func() (bool, error) {
+		var err error
 		pred, err = lookup(ctx, prevCommit)
-		if err != nil || pred != nil {
-			return pred, err
-		}
+		return pred != nil, err
+	})
+	if err != nil || found {
+		return pred, err
 	}
 
 	return nil, fmt.Errorf(
@@ -489,11 +518,29 @@ func (a *Attester) CreateTagProvenance(ctx context.Context, branch *models.Branc
 		return nil, fmt.Errorf("error fetching VSA when creating tag provenance %w", err)
 	}
 
+	// When a tag is pushed together with its commit, the commit may still be
+	// in the process of being attested: give its VSA some time to show up.
+	if vsaAtt == nil && a.Options.TaggedCommitVSAWait > 0 {
+		log.Printf(
+			"Tagged commit %s has no VSA yet, waiting up to %s for it",
+			tag.Commit.SHA, a.Options.TaggedCommitVSAWait,
+		)
+		_, err = a.waitForAttestation(ctx, branch, a.Options.TaggedCommitVSAWait, func() (bool, error) {
+			var err error
+			vsaAtt, vsaPred, err = a.GetRevisionVSA(ctx, branch, tag.Commit)
+			return vsaAtt != nil, err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error waiting for the VSA of the tagged commit: %w", err)
+		}
+	}
+
 	if vsaAtt == nil {
 		// TODO: If there's not a VSA, should we still issue provenance?
-		// No VSA for the tagged commit: return a nil statement so the caller can
-		// report it. This usually means the commit's source provenance was never
-		// generated (or could not be read) before the tag was created.
+		// No VSA for the tagged commit, even after waiting for it: return a
+		// nil statement so the caller can report it. This usually means the
+		// commit's source provenance was never generated (or could not be
+		// read).
 		Debugf("no VSA found for tagged commit %s, cannot build tag provenance", tag.Commit.SHA)
 		return nil, nil
 	}

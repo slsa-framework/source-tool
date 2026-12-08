@@ -41,16 +41,27 @@ type AttesterOptions struct {
 	// previous commit to show up when a commit is attested and the branch
 	// already has a provenance chain. See CreateSourceProvenance.
 	PreviousProvenanceWait time.Duration
+
+	// TaggedCommitVSAWait is how long to wait for the VSA of a tagged commit
+	// to show up when its tag is attested. See CreateTagProvenance.
+	TaggedCommitVSAWait time.Duration
 }
 
-// DefaultPreviousProvenanceWait is how long the provenance of the previous
-// commit is waited for by default.
-const DefaultPreviousProvenanceWait = 5 * time.Minute
+const (
+	// DefaultPreviousProvenanceWait is how long the provenance of the
+	// previous commit is waited for by default.
+	DefaultPreviousProvenanceWait = 5 * time.Minute
+
+	// DefaultTaggedCommitVSAWait is how long the VSA of a tagged commit is
+	// waited for by default.
+	DefaultTaggedCommitVSAWait = 5 * time.Minute
+)
 
 var defaultAttesterOptions = AttesterOptions{
 	InitNotesCollector:     true,
 	Retries:                3,
 	PreviousProvenanceWait: DefaultPreviousProvenanceWait,
+	TaggedCommitVSAWait:    DefaultTaggedCommitVSAWait,
 }
 
 type Attester struct {
@@ -95,6 +106,15 @@ func WithRetries(r uint8) optFn {
 func WithPreviousProvenanceWait(d time.Duration) optFn {
 	return func(a *Attester) error {
 		a.Options.PreviousProvenanceWait = d
+		return nil
+	}
+}
+
+// WithTaggedCommitVSAWait sets how long the VSA of a tagged commit is waited
+// for when attesting its tag. With zero there is no wait.
+func WithTaggedCommitVSAWait(d time.Duration) optFn {
+	return func(a *Attester) error {
+		a.Options.TaggedCommitVSAWait = d
 		return nil
 	}
 }

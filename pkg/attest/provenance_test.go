@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/policylabs/collector"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -192,12 +193,61 @@ func TestCreateSourceProvenanceWithPreviousProvenance(t *testing.T) {
 
 func TestPreviousProvenance(t *testing.T) {
 	// Not parallel: it shortens the package's poll interval.
-	origPoll := previousProvenancePoll
-	previousProvenancePoll = time.Millisecond
-	t.Cleanup(func() { previousProvenancePoll = origPoll })
+	origPoll := attestationPoll
+	attestationPoll = time.Millisecond
+	t.Cleanup(func() { attestationPoll = origPoll })
 
 	branch := &models.Branch{Name: "main", Repository: &models.Repository{}}
 	prov := &provenance.SourceProvenancePred{Branch: "refs/heads/main"}
+
+	// The poll itself, as the wait for the VSA of a tagged commit uses it.
+	t.Run("wait-for-attestation", func(t *testing.T) {
+		attester := &Attester{}
+
+		calls := 0
+		found, err := attester.waitForAttestation(t.Context(), branch, time.Second, func() (bool, error) {
+			calls++
+			return calls == 3, nil
+		})
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, 3, calls)
+
+		// The wait ends without it
+		found, err = attester.waitForAttestation(t.Context(), branch, 20*time.Millisecond, func() (bool, error) {
+			return false, nil
+		})
+		require.NoError(t, err)
+		require.False(t, found)
+
+		// No wait, no reads
+		calls = 0
+		found, err = attester.waitForAttestation(t.Context(), branch, 0, func() (bool, error) {
+			calls++
+			return true, nil
+		})
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Equal(t, 0, calls)
+
+		_, err = attester.waitForAttestation(t.Context(), branch, time.Second, func() (bool, error) {
+			return false, errors.New("store is down")
+		})
+		require.ErrorContains(t, err, "store is down")
+	})
+
+	// Every read of a wait has to reach the stores: the cached agent is gone.
+	t.Run("wait-drops-the-cached-collector", func(t *testing.T) {
+		repo := &models.Repository{Hostname: "github.com", Path: "org/repo"}
+		cached := &models.Branch{Name: "main", Repository: repo}
+		attester := &Attester{collectors: map[string]*collector.Agent{repo.GetHttpURL(): {}}}
+
+		_, err := attester.waitForAttestation(t.Context(), cached, time.Second, func() (bool, error) {
+			return true, nil
+		})
+		require.NoError(t, err)
+		require.Empty(t, attester.collectors)
+	})
 
 	// root <- before <- prev <- (the commit being attested)
 	history := func(_ context.Context, _ *models.Branch, c *models.Commit) (*models.Commit, error) {
