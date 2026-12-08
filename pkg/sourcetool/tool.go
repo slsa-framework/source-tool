@@ -588,6 +588,11 @@ const maxRangeCommits = 100
 // One result is returned per commit, in the order they were attested. When a
 // commit fails, the results of those attested before it are returned together
 // with the error: when pushing, their attestations are already published.
+//
+// When the commits of the range cannot be listed, only tip is attested, as
+// AttestRevision would, and a warning is printed. This happens when since is
+// not found in the first-parent history of tip, when it is more than
+// maxRangeCommits back, or when the history between them cannot be walked.
 func (t *Tool) AttestCommitRange(
 	ctx context.Context, branch *models.Branch, since, tip *models.Commit, funcs ...AttOpFn,
 ) ([]*AttestationResult, error) {
@@ -598,7 +603,7 @@ func (t *Tool) AttestCommitRange(
 		return nil, err
 	}
 
-	commits, err := t.listRangeCommits(ctx, branch, since, tip)
+	commits, err := t.listCommitsToAttest(ctx, branch, since, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -732,14 +737,41 @@ func isAttested(branch *models.Branch, pred *provenance.SourceProvenancePred, ha
 	return hasVSA || !opts.VSA
 }
 
+// errInvalidRange is returned when the ends of a commit range are not usable.
+var errInvalidRange = errors.New("invalid commit range")
+
+// listCommitsToAttest returns the commits of a range as listRangeCommits
+// does. When they cannot be listed it returns only tip, after printing a
+// warning: the push is then attested as it was before ranges were supported,
+// instead of not being attested at all.
+func (t *Tool) listCommitsToAttest(ctx context.Context, branch *models.Branch, since, tip *models.Commit) ([]*models.Commit, error) {
+	commits, err := t.listRangeCommits(ctx, branch, since, tip)
+	if err == nil {
+		return commits, nil
+	}
+
+	// A range that makes no sense is a mistake of the caller, and there is
+	// no point in going on when the context is done.
+	if errors.Is(err, errInvalidRange) || ctx.Err() != nil {
+		return nil, err
+	}
+
+	fmt.Fprintf(
+		os.Stderr,
+		"Warning: unable to list the commits from %s to %s, attesting only %s: %v\n",
+		since.SHA, tip.SHA, tip.SHA, err,
+	)
+	return []*models.Commit{tip}, nil
+}
+
 // listRangeCommits returns, oldest first, the commits in the first-parent
 // history of tip down to (and not including) since.
 func (t *Tool) listRangeCommits(ctx context.Context, branch *models.Branch, since, tip *models.Commit) ([]*models.Commit, error) {
 	if since == nil || since.SHA == "" || tip == nil || tip.SHA == "" {
-		return nil, errors.New("attesting a commit range requires both of its ends")
+		return nil, fmt.Errorf("%w: attesting a commit range requires both of its ends", errInvalidRange)
 	}
 	if since.SHA == tip.SHA {
-		return nil, fmt.Errorf("no commits to attest: the range starts and ends at %s", tip.SHA)
+		return nil, fmt.Errorf("%w: no commits to attest, the range starts and ends at %s", errInvalidRange, tip.SHA)
 	}
 
 	commits := []*models.Commit{}
