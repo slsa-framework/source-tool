@@ -317,10 +317,88 @@ func earliestSince(cur, prev *timestamppb.Timestamp) *timestamppb.Timestamp {
 	}
 }
 
+// previousProvenancePoll is the time between two looks at the attestation
+// stores while waiting for the provenance of the previous commit. A variable
+// so tests do not wait.
+var previousProvenancePoll = 10 * time.Second
+
+// provenanceLookup returns the provenance of a commit, nil when it has none.
+type provenanceLookup func(context.Context, *models.Commit) (*provenance.SourceProvenancePred, error)
+
+// previousProvenance returns the provenance of prevCommit, the commit before
+// the one being attested, to continue the provenance chain from it.
+//
+// When prevCommit has no provenance there are two cases, told apart by the
+// commit before it:
+//
+//   - That commit has no provenance either (or there is no such commit): the
+//     branch has no provenance chain yet. nil is returned and the caller
+//     starts one.
+//   - That commit has provenance: the branch has a chain and prevCommit is
+//     missing from it. Most likely it is being attested right now by another
+//     run, as when two pushes follow each other closely, so its provenance is
+//     waited for. When it does not show up in time an error is returned:
+//     going on would silently start the chain over and lose the dates the
+//     controls have been in place since.
+func (a *Attester) previousProvenance(
+	ctx context.Context, branch *models.Branch, prevCommit *models.Commit, lookup provenanceLookup,
+) (*provenance.SourceProvenancePred, error) {
+	pred, err := lookup(ctx, prevCommit)
+	if err != nil || pred != nil {
+		return pred, err
+	}
+
+	// Is there a chain prevCommit should be part of?
+	beforePrev, err := a.backend.GetPreviousCommit(ctx, branch, prevCommit)
+	if err != nil || beforePrev == nil || beforePrev.SHA == "" {
+		// There is no commit before it, or it is one we cannot tell the
+		// previous commit of (a merge we do not attest, for example). Either
+		// way no chain leads here.
+		Debugf("no commit to look for a provenance chain before %s: %v", prevCommit.SHA, err)
+		return nil, nil
+	}
+	chain, err := lookup(ctx, beforePrev)
+	if err != nil {
+		return nil, err
+	}
+	if chain == nil {
+		return nil, nil
+	}
+
+	log.Printf(
+		"Commit %s has no provenance yet but the one before it (%s) does, waiting up to %s for it",
+		prevCommit.SHA, beforePrev.SHA, a.Options.PreviousProvenanceWait,
+	)
+
+	deadline := time.Now().Add(a.Options.PreviousProvenanceWait)
+	for time.Now().Add(previousProvenancePoll).Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(previousProvenancePoll):
+		}
+
+		pred, err = lookup(ctx, prevCommit)
+		if err != nil || pred != nil {
+			return pred, err
+		}
+	}
+
+	return nil, fmt.Errorf(
+		"previous commit %s has no provenance after waiting %s, but the commit before it (%s) does: "+
+			"attest it first, or attest it together with this one as a commit range starting at %s",
+		prevCommit.SHA, a.Options.PreviousProvenanceWait, beforePrev.SHA, beforePrev.SHA,
+	)
+}
+
 // CreateSourceProvenance creates the provenance statement of a commit. The
 // since dates of its controls are carried over from the provenance of the
 // previous commit, when it has one. That provenance is read from the
 // attestation stores unless it is passed with WithPreviousProvenance.
+//
+// When the previous commit has no provenance but the branch has a provenance
+// chain, its provenance is waited for (see AttesterOptions) and the call fails
+// when it does not show up. See previousProvenance.
 func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Branch, commit *models.Commit, fn ...ProvenanceOption) (*intoto.Statement, error) {
 	opts := &provenanceOptions{}
 	for _, f := range fn {
@@ -345,7 +423,12 @@ func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Br
 	// otherwise look for it in the attestation stores.
 	prevProvPred := opts.prevProvenance
 	if prevProvPred == nil {
-		prevProvPred, err = a.GetRevisionProvenance(ctx, branch, prevCommit)
+		prevProvPred, err = a.previousProvenance(
+			ctx, branch, prevCommit,
+			func(ctx context.Context, c *models.Commit) (*provenance.SourceProvenancePred, error) {
+				return a.GetRevisionProvenance(ctx, branch, c)
+			},
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -354,8 +437,8 @@ func (a *Attester) CreateSourceProvenance(ctx context.Context, branch *models.Br
 	// No prior provenance found, so we just go with current.
 	// if prevProvStmt == nil || prevProvPred == nil {
 	if prevProvPred == nil {
-		// This is expected on the first commit attested in a branch. Anywhere
-		// else it means the chain of provenance was broken, make it visible.
+		// This is the first commit attested in the branch, or the first one
+		// after commits that were not attested.
 		log.Printf(
 			"No provenance found on previous commit %s, starting a new provenance chain at %s",
 			prevCommit.SHA, commit.SHA,

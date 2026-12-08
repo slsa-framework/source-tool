@@ -36,11 +36,21 @@ type AttesterOptions struct {
 
 	// Times to retry fetching attestations
 	Retries uint8
+
+	// PreviousProvenanceWait is how long to wait for the provenance of the
+	// previous commit to show up when a commit is attested and the branch
+	// already has a provenance chain. See CreateSourceProvenance.
+	PreviousProvenanceWait time.Duration
 }
 
+// DefaultPreviousProvenanceWait is how long the provenance of the previous
+// commit is waited for by default.
+const DefaultPreviousProvenanceWait = 5 * time.Minute
+
 var defaultAttesterOptions = AttesterOptions{
-	InitNotesCollector: true,
-	Retries:            3,
+	InitNotesCollector:     true,
+	Retries:                3,
+	PreviousProvenanceWait: DefaultPreviousProvenanceWait,
 }
 
 type Attester struct {
@@ -75,6 +85,16 @@ func WithRepository(repos ...string) optFn {
 func WithRetries(r uint8) optFn {
 	return func(a *Attester) error {
 		a.Options.Retries = r
+		return nil
+	}
+}
+
+// WithPreviousProvenanceWait sets how long the provenance of the previous
+// commit is waited for. With zero there is no wait: a missing provenance in a
+// branch that has a provenance chain fails right away.
+func WithPreviousProvenanceWait(d time.Duration) optFn {
+	return func(a *Attester) error {
+		a.Options.PreviousProvenanceWait = d
 		return nil
 	}
 }
