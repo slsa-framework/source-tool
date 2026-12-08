@@ -476,7 +476,13 @@ var defaultAttestOptions = AttestOptions{
 type AttestationResult struct {
 	// Commit is the commit the attestations are about. For a tag, the commit
 	// it points to.
-	Commit         *models.Commit
+	Commit *models.Commit
+
+	// AlreadyAttested is true when AttestCommitRange found the commit
+	// attested and generated nothing for it. The levels and the shortfall are
+	// then those of evaluating the stored provenance.
+	AlreadyAttested bool
+
 	VerifiedLevels slsa.SourceVerifiedLevels
 	Shortfall      *policy.PolicyShortfall
 }
@@ -574,6 +580,11 @@ const maxRangeCommits = 100
 // All the commits are attested with the controls that are active when the
 // function runs, the same way AttestRevision does for one.
 //
+// Commits that already have the attestations for the branch are left as they
+// are, which lets a call that failed halfway be run again: it resumes where
+// it stopped instead of publishing the same attestations twice. Their result
+// has AlreadyAttested set.
+//
 // One result is returned per commit, in the order they were attested. When a
 // commit fails, the results of those attested before it are returned together
 // with the error: when pushing, their attestations are already published.
@@ -606,16 +617,27 @@ func (t *Tool) AttestCommitRange(
 		rangeErr error
 	)
 	for _, commit := range commits {
-		// The first commit continues from the provenance in the attestation
-		// stores. The rest continue from the provenance generated here: a
-		// store may not return what was just pushed to it, and has nothing
-		// when the attestations are not pushed.
-		atts, err := t.generateAttestations(
-			ctx, branch, commit, opts, attest.WithPreviousProvenance(prevProv),
-		)
+		// Leave alone the commits attested in a previous run.
+		atts, err := t.storedAttestations(ctx, branch, commit, opts)
 		if err != nil {
-			rangeErr = fmt.Errorf("attesting commit %s: %w", commit.SHA, err)
+			rangeErr = fmt.Errorf("checking the attestations of commit %s: %w", commit.SHA, err)
 			break
+		}
+
+		// The first commit continues from the provenance in the attestation
+		// stores. The rest continue from the provenance of the commit before
+		// them as it was handled here: a store may not return what was just
+		// pushed to it, and has nothing when the attestations are not pushed.
+		if atts == nil {
+			atts, err = t.generateAttestations(
+				ctx, branch, commit, opts, attest.WithPreviousProvenance(prevProv),
+			)
+			if err != nil {
+				rangeErr = fmt.Errorf("attesting commit %s: %w", commit.SHA, err)
+				break
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "commit %s is already attested, skipping it\n", commit.SHA)
 		}
 
 		prevProv, err = attest.GetSourceProvPred(atts.provenance)
@@ -626,7 +648,7 @@ func (t *Tool) AttestCommitRange(
 
 		// Each commit is published before the next one is generated, a
 		// failure never leaves a published commit without its predecessors.
-		if opts.Push {
+		if opts.Push && !atts.result.AlreadyAttested {
 			if err := pushRevisionAttestations(ctx, agent, atts); err != nil {
 				rangeErr = fmt.Errorf("attesting commit %s: %w", commit.SHA, err)
 				break
@@ -646,6 +668,68 @@ func (t *Tool) AttestCommitRange(
 	}
 
 	return results, rangeErr
+}
+
+// storedAttestations looks in the attestation stores for the attestations of a
+// commit. When the commit has all those the options ask for it returns them
+// as generateAttestations would, without any data to write or push. It
+// returns nil when the commit still needs to be attested.
+func (t *Tool) storedAttestations(
+	ctx context.Context, branch *models.Branch, commit *models.Commit, opts *AttestOptions,
+) (*revisionAttestations, error) {
+	pred, err := t.Attester().GetRevisionProvenance(ctx, branch, commit)
+	if err != nil {
+		return nil, err
+	}
+
+	hasVSA := false
+	// The VSA is only looked up when it can make a difference
+	if pred != nil && opts.VSA {
+		_, vsaPred, err := t.Attester().GetRevisionVSA(ctx, branch, commit)
+		if err != nil {
+			return nil, err
+		}
+		hasVSA = vsaPred != nil
+	}
+
+	if !isAttested(branch, pred, hasVSA, opts) {
+		return nil, nil
+	}
+
+	prov, err := attest.SourceProvenanceStatement(pred, commit)
+	if err != nil {
+		return nil, err
+	}
+
+	result := &AttestationResult{Commit: commit, AlreadyAttested: true}
+
+	// Report the same policy outcome the commit gets when it is attested, so
+	// running again does not hide a shortfall.
+	if opts.VSA {
+		pe := policy.NewPolicyEvaluator()
+		pe.UseLocalPolicy = opts.LocalPolicy
+		eval, err := pe.EvaluateSourceProv(ctx, branch.Repository, branch, prov)
+		if err != nil {
+			return nil, fmt.Errorf("evaluating provenance with policy: %w", err)
+		}
+		result.VerifiedLevels, result.Shortfall = eval.VerifiedLevels, eval.Shortfall
+	}
+
+	return &revisionAttestations{result: result, provenance: prov}, nil
+}
+
+// isAttested tells if what the attestation stores have for a commit is all
+// that attesting it with the options would generate: its provenance for the
+// branch and, when the VSA is on, its VSA.
+//
+// The provenance is required even when it is not written out: the next commit
+// continues from it. A commit with only some of its attestations is attested
+// again in full.
+func isAttested(branch *models.Branch, pred *provenance.SourceProvenancePred, hasVSA bool, opts *AttestOptions) bool {
+	if pred == nil || pred.GetBranch() != branch.FullRef() {
+		return false
+	}
+	return hasVSA || !opts.VSA
 }
 
 // listRangeCommits returns, oldest first, the commits in the first-parent

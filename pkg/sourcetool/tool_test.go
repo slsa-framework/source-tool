@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/slsa-framework/source-tool/pkg/provenance"
 	"github.com/slsa-framework/source-tool/pkg/slsa"
 	"github.com/slsa-framework/source-tool/pkg/sourcetool/models"
 	"github.com/slsa-framework/source-tool/pkg/sourcetool/models/modelsfakes"
@@ -603,4 +604,36 @@ func TestAttestCommitRangeNothingToGenerate(t *testing.T) {
 	)
 	require.Error(t, err)
 	require.Equal(t, 0, backend.GetPreviousCommitCallCount())
+}
+
+func TestIsAttested(t *testing.T) {
+	t.Parallel()
+
+	branch := &models.Branch{Name: "main", Repository: &models.Repository{}}
+	onBranch := &provenance.SourceProvenancePred{Branch: branch.FullRef()}
+	otherBranch := &provenance.SourceProvenancePred{Branch: "refs/heads/release"}
+
+	for _, tc := range []struct {
+		name   string
+		pred   *provenance.SourceProvenancePred
+		hasVSA bool
+		vsa    bool
+		expect bool
+	}{
+		{name: "provenance-and-vsa", pred: onBranch, hasVSA: true, vsa: true, expect: true},
+		{name: "no-attestations", pred: nil, hasVSA: false, vsa: true, expect: false},
+		// The run stopped between the two attestations
+		{name: "missing-vsa", pred: onBranch, hasVSA: false, vsa: true, expect: false},
+		{name: "missing-provenance", pred: nil, hasVSA: true, vsa: true, expect: false},
+		// The VSA is not asked for, the provenance is all there is to generate
+		{name: "vsa-off", pred: onBranch, hasVSA: false, vsa: false, expect: true},
+		{name: "vsa-off-no-provenance", pred: nil, hasVSA: false, vsa: false, expect: false},
+		// Attested, but as a commit of another branch
+		{name: "other-branch", pred: otherBranch, hasVSA: true, vsa: true, expect: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.expect, isAttested(branch, tc.pred, tc.hasVSA, &AttestOptions{VSA: tc.vsa}))
+		})
+	}
 }

@@ -250,6 +250,17 @@ func addAttestationControls(pred *provenance.SourceProvenancePred, opts *provena
 	}
 }
 
+// SourceProvenanceStatement returns the statement that carries a source
+// provenance predicate for a commit. Use it to handle provenance read from
+// the attestation stores, which return the predicate, as provenance that was
+// just created.
+func SourceProvenanceStatement(pred *provenance.SourceProvenancePred, commit *models.Commit) (*intoto.Statement, error) {
+	if pred == nil || commit == nil {
+		return nil, errors.New("a predicate and a commit are required to build the statement")
+	}
+	return addPredToStatement(pred, provenance.SourceProvPredicateType, commit.SHA)
+}
+
 // addPredToStatement generates a new statement and adds the provenance predicate
 func addPredToStatement(provPred proto.Message, predicateType, commit string) (*intoto.Statement, error) {
 	predJson, err := protojson.MarshalOptions{
