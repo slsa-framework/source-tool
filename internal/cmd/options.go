@@ -191,13 +191,9 @@ func (co *commitOptions) EnsureDefaults() error {
 	}
 
 	if co.commit == "" {
-		t := githubToken
-		var err error
-		if t == "" {
-			t, err = auth.New().ReadToken()
-			if err != nil {
-				return err
-			}
+		t, err := auth.New().ReadToken()
+		if err != nil {
+			return err
 		}
 
 		gcx := ghcontrol.NewGhConnection(co.owner, co.repository, "").WithAuthToken(t)

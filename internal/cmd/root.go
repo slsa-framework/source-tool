@@ -13,7 +13,9 @@ import (
 	"github.com/slsa-framework/source-tool/pkg/auth"
 )
 
-var githubToken string
+// tokenFlags are the deprecated flags that used to take the GitHub token.
+// They are still accepted, but their value is ignored.
+var tokenFlags = []string{"github-token", "github_token"}
 
 // Command group IDs used to organize the subcommands in the help screen.
 const (
@@ -50,11 +52,16 @@ controls and much more.
 `,
 	}
 
-	rootCmd.PersistentFlags().StringVar(&githubToken, "github-token", "", "the github token to use for auth")
-
-	// Hidden snake_case alias kept for backward compatibility.
-	rootCmd.PersistentFlags().StringVar(&githubToken, "github_token", "", "")
-	rootCmd.PersistentFlags().MarkHidden("github_token") //nolint:errcheck,gosec
+	// The token flags are being phased out: they are hidden and their value
+	// is ignored. The token comes from "sourcetool auth login" or from the
+	// GITHUB_TOKEN environment variable.
+	for _, name := range tokenFlags {
+		rootCmd.PersistentFlags().String(name, "", "")
+		rootCmd.PersistentFlags().MarkHidden(name) //nolint:errcheck,gosec
+	}
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
+		warnTokenFlags(cmd)
+	}
 
 	// Define command groups for better organization
 	rootCmd.AddGroup(
@@ -100,6 +107,22 @@ controls and much more.
 	addCreatePolicy(rootCmd)
 
 	return rootCmd
+}
+
+// warnTokenFlags prints a warning to stderr when the command line sets one of
+// the deprecated token flags.
+func warnTokenFlags(cmd *cobra.Command) {
+	for _, name := range tokenFlags {
+		f := cmd.Flags().Lookup(name)
+		if f == nil || !f.Changed {
+			continue
+		}
+		cmd.PrintErrf(
+			"Warning: --%s is deprecated and its value is ignored. Log in with "+
+				"\"sourcetool auth login\" or set the token in the GITHUB_TOKEN "+
+				"environment variable.\n", name,
+		)
+	}
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
