@@ -69,9 +69,11 @@ repository policy is not evaluated and only the provenance is produced.
 When several commits land in a branch at once (a fast-forward or a rebase
 merge) pass the commit the branch pointed to before in --since-commit. Every
 commit added after it, up to the revision, is then attested in order, each
-one continuing the provenance of the one before. The commit has to be in the
-first-parent history of the revision. Commits of the range that are already
-attested are skipped, so a run that failed halfway can be repeated.
+one continuing the provenance of the one before. Commits of the range that
+are already attested are skipped, so a run that failed halfway can be
+repeated. When the commit is not found in the first-parent history of the
+revision, or is more than 100 commits back, only the revision is attested
+and a warning is printed.
 
 The attestations are written to stdout as a JSONL bundle unless --output
 is given, and can be pushed to storage with --push.`,

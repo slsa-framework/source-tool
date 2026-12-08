@@ -592,6 +592,89 @@ func TestListRangeCommits(t *testing.T) {
 	})
 }
 
+func TestListCommitsToAttest(t *testing.T) {
+	t.Parallel()
+
+	branch := &models.Branch{Name: "main", Repository: &models.Repository{}}
+
+	// root <- p <- a <- b <- c
+	history := map[string]string{"c": "b", "b": "a", "a": "p", "p": "root"}
+	newTool := func() *Tool {
+		backend := &modelsfakes.FakeVcsBackend{}
+		backend.GetPreviousCommitStub = func(_ context.Context, _ *models.Branch, c *models.Commit) (*models.Commit, error) {
+			prev, ok := history[c.SHA]
+			if !ok {
+				return nil, fmt.Errorf("there is no commit earlier than %s", c.SHA)
+			}
+			return &models.Commit{SHA: prev}, nil
+		}
+		return &Tool{backend: backend}
+	}
+
+	shas := func(commits []*models.Commit) []string {
+		ret := make([]string, 0, len(commits))
+		for _, c := range commits {
+			ret = append(ret, c.SHA)
+		}
+		return ret
+	}
+
+	t.Run("range", func(t *testing.T) {
+		t.Parallel()
+		commits, err := newTool().listCommitsToAttest(
+			t.Context(), branch, &models.Commit{SHA: "p"}, &models.Commit{SHA: "c"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, []string{"a", "b", "c"}, shas(commits))
+	})
+
+	// The walk reaches the first commit without finding the start
+	t.Run("since-not-in-history", func(t *testing.T) {
+		t.Parallel()
+		commits, err := newTool().listCommitsToAttest(
+			t.Context(), branch, &models.Commit{SHA: "elsewhere"}, &models.Commit{SHA: "c"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, []string{"c"}, shas(commits))
+	})
+
+	t.Run("too-many-commits", func(t *testing.T) {
+		t.Parallel()
+		backend := &modelsfakes.FakeVcsBackend{}
+		backend.GetPreviousCommitStub = func(_ context.Context, _ *models.Branch, c *models.Commit) (*models.Commit, error) {
+			return &models.Commit{SHA: c.SHA + "~"}, nil
+		}
+		tool := &Tool{backend: backend}
+		commits, err := tool.listCommitsToAttest(
+			t.Context(), branch, &models.Commit{SHA: "far"}, &models.Commit{SHA: "c"},
+		)
+		require.NoError(t, err)
+		require.Equal(t, []string{"c"}, shas(commits))
+	})
+
+	t.Run("invalid-range", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ since, tip *models.Commit }{
+			{&models.Commit{SHA: "c"}, &models.Commit{SHA: "c"}},
+			{nil, &models.Commit{SHA: "c"}},
+			{&models.Commit{SHA: "p"}, &models.Commit{}},
+		} {
+			_, err := newTool().listCommitsToAttest(t.Context(), branch, tc.since, tc.tip)
+			require.ErrorIs(t, err, errInvalidRange)
+		}
+	})
+
+	t.Run("context-done", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := newTool().listCommitsToAttest(
+			ctx, branch, &models.Commit{SHA: "elsewhere"}, &models.Commit{SHA: "c"},
+		)
+		require.Error(t, err)
+	})
+}
+
 // Invalid options must fail before the history is walked.
 func TestAttestCommitRangeNothingToGenerate(t *testing.T) {
 	t.Parallel()
