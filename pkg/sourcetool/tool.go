@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	intoto "github.com/in-toto/attestation/go/v1"
 	"github.com/policylabs/attestation"
 	"github.com/policylabs/collector"
 	"github.com/policylabs/collector/envelope"
@@ -26,6 +27,7 @@ import (
 	"github.com/slsa-framework/source-tool/pkg/attest"
 	"github.com/slsa-framework/source-tool/pkg/auth"
 	"github.com/slsa-framework/source-tool/pkg/policy"
+	"github.com/slsa-framework/source-tool/pkg/provenance"
 	"github.com/slsa-framework/source-tool/pkg/slsa"
 	"github.com/slsa-framework/source-tool/pkg/sourcetool/backends/vcs/github"
 	"github.com/slsa-framework/source-tool/pkg/sourcetool/models"
@@ -472,8 +474,50 @@ var defaultAttestOptions = AttestOptions{
 // whether the policy's target level was achieved. Shortfall will be not nil
 // when the achieved SLSA level is below the policy's target.
 type AttestationResult struct {
+	// Commit is the commit the attestations are about. For a tag, the commit
+	// it points to.
+	Commit         *models.Commit
 	VerifiedLevels slsa.SourceVerifiedLevels
 	Shortfall      *policy.PolicyShortfall
+}
+
+// revisionAttestations are the attestations generated for one revision.
+type revisionAttestations struct {
+	result *AttestationResult
+
+	// provenance is the source provenance of the revision when it is a
+	// commit. It is set even when the provenance is not written out.
+	provenance *intoto.Statement
+
+	// data has the attestations selected in the options, signed when the
+	// options ask for it.
+	data [][]byte
+}
+
+// bundle returns the attestations as JSONL (one attestation per line).
+func (ra *revisionAttestations) bundle() []byte {
+	var bundle []byte
+	for _, data := range ra.data {
+		bundle = append(bundle, data...)
+		bundle = append(bundle, '\n')
+	}
+	return bundle
+}
+
+// parseAttestOptions applies the option functions to the defaults.
+func parseAttestOptions(funcs []AttOpFn) (*AttestOptions, error) {
+	opts := defaultAttestOptions
+	for _, f := range funcs {
+		if err := f(&opts); err != nil {
+			return nil, err
+		}
+	}
+
+	// At least one attestation kind must be selected.
+	if !opts.Provenance && !opts.VSA {
+		return nil, errors.New("nothing to generate: enable provenance and/or the VSA")
+	}
+	return &opts, nil
 }
 
 // AttestRevision checks the source control system status, the repository policy
@@ -482,14 +526,10 @@ func (t *Tool) AttestRevision(
 	ctx context.Context, branch *models.Branch, rev models.Revision, funcs ...AttOpFn,
 ) (*AttestationResult, error) {
 	var agent *collector.Agent
-	var err error
 
-	// Initialize the attest options
-	opts := defaultAttestOptions
-	for _, f := range funcs {
-		if err := f(&opts); err != nil {
-			return nil, err
-		}
+	opts, err := parseAttestOptions(funcs)
+	if err != nil {
+		return nil, err
 	}
 
 	// Create the agent if we are pushing
@@ -500,16 +540,162 @@ func (t *Tool) AttestRevision(
 		}
 	}
 
-	// At least one attestation kind must be selected.
-	if !opts.Provenance && !opts.VSA {
-		return nil, errors.New("nothing to generate: enable provenance and/or the VSA")
+	atts, err := t.generateAttestations(ctx, branch, rev, opts)
+	if err != nil {
+		return nil, err
 	}
 
+	if err := writeAttestations(opts, atts.bundle()); err != nil {
+		return nil, err
+	}
+
+	if opts.Push {
+		if err := pushRevisionAttestations(ctx, agent, atts); err != nil {
+			return nil, err
+		}
+	}
+
+	return atts.result, nil
+}
+
+// maxRangeCommits is the most commits AttestCommitRange attests in one call.
+const maxRangeCommits = 100
+
+// AttestCommitRange attests every commit a branch gained when it moved from
+// one commit to another, as it happens when several commits land in a single
+// push (a fast-forward or a rebase merge).
+//
+// The commits are those in the first-parent history of tip, down to but not
+// including since, which has to be the commit the branch pointed to before.
+// They are attested oldest first, so each provenance continues from the one
+// of the commit before it. The commits a merge commit brings in are covered by
+// the merge commit, as they are when it is attested on its own.
+//
+// All the commits are attested with the controls that are active when the
+// function runs, the same way AttestRevision does for one.
+//
+// One result is returned per commit, in the order they were attested. When a
+// commit fails, the results of those attested before it are returned together
+// with the error: when pushing, their attestations are already published.
+func (t *Tool) AttestCommitRange(
+	ctx context.Context, branch *models.Branch, since, tip *models.Commit, funcs ...AttOpFn,
+) ([]*AttestationResult, error) {
+	var agent *collector.Agent
+
+	opts, err := parseAttestOptions(funcs)
+	if err != nil {
+		return nil, err
+	}
+
+	commits, err := t.listRangeCommits(ctx, branch, since, tip)
+	if err != nil {
+		return nil, err
+	}
+
+	if opts.Push {
+		agent, err = t.getAttestationStore(branch)
+		if err != nil {
+			return nil, fmt.Errorf("unable to intitializer storate agent: %w", err)
+		}
+	}
+
+	var (
+		results  []*AttestationResult
+		bundle   []byte
+		prevProv *provenance.SourceProvenancePred
+		rangeErr error
+	)
+	for _, commit := range commits {
+		// The first commit continues from the provenance in the attestation
+		// stores. The rest continue from the provenance generated here: a
+		// store may not return what was just pushed to it, and has nothing
+		// when the attestations are not pushed.
+		atts, err := t.generateAttestations(
+			ctx, branch, commit, opts, attest.WithPreviousProvenance(prevProv),
+		)
+		if err != nil {
+			rangeErr = fmt.Errorf("attesting commit %s: %w", commit.SHA, err)
+			break
+		}
+
+		prevProv, err = attest.GetSourceProvPred(atts.provenance)
+		if err != nil {
+			rangeErr = fmt.Errorf("reading the provenance generated for %s: %w", commit.SHA, err)
+			break
+		}
+
+		// Each commit is published before the next one is generated, a
+		// failure never leaves a published commit without its predecessors.
+		if opts.Push {
+			if err := pushRevisionAttestations(ctx, agent, atts); err != nil {
+				rangeErr = fmt.Errorf("attesting commit %s: %w", commit.SHA, err)
+				break
+			}
+		}
+
+		bundle = append(bundle, atts.bundle()...)
+		results = append(results, atts.result)
+	}
+
+	// Write what was generated even after a failure: when pushing, it is
+	// already published.
+	if len(results) > 0 {
+		if err := writeAttestations(opts, bundle); err != nil {
+			return results, errors.Join(rangeErr, err)
+		}
+	}
+
+	return results, rangeErr
+}
+
+// listRangeCommits returns, oldest first, the commits in the first-parent
+// history of tip down to (and not including) since.
+func (t *Tool) listRangeCommits(ctx context.Context, branch *models.Branch, since, tip *models.Commit) ([]*models.Commit, error) {
+	if since == nil || since.SHA == "" || tip == nil || tip.SHA == "" {
+		return nil, errors.New("attesting a commit range requires both of its ends")
+	}
+	if since.SHA == tip.SHA {
+		return nil, fmt.Errorf("no commits to attest: the range starts and ends at %s", tip.SHA)
+	}
+
+	commits := []*models.Commit{}
+	for cur := tip; cur.SHA != since.SHA; {
+		if len(commits) == maxRangeCommits {
+			return nil, fmt.Errorf(
+				"commit %s was not found in the last %d commits of the history of %s",
+				since.SHA, maxRangeCommits, tip.SHA,
+			)
+		}
+		commits = append(commits, cur)
+
+		prev, err := t.backend.GetPreviousCommit(ctx, branch, cur)
+		if err != nil {
+			return nil, fmt.Errorf("looking for commit %s in the history of %s: %w", since.SHA, tip.SHA, err)
+		}
+		if prev == nil || prev.SHA == "" {
+			return nil, fmt.Errorf("commit %s is not in the history of %s", since.SHA, tip.SHA)
+		}
+		cur = prev
+	}
+
+	slices.Reverse(commits)
+	return commits, nil
+}
+
+// generateAttestations creates the attestations of a revision (provenance and
+// VSA, as selected in the options) and signs them when the options say so.
+// Nothing is written or pushed.
+func (t *Tool) generateAttestations(
+	ctx context.Context, branch *models.Branch, rev models.Revision, opts *AttestOptions,
+	provOpts ...attest.ProvenanceOption,
+) (*revisionAttestations, error) {
+	var err error
 	var vsaData string
 	var provenanceData []byte
 	var verifiedLevels slsa.SourceVerifiedLevels
 	var policyPath string
 	var shortfall *policy.PolicyShortfall
+	var commitProv *intoto.Statement
 
 	_, isCommit := rev.(*models.Commit)
 	tag, isTag := rev.(*models.Tag)
@@ -520,11 +706,13 @@ func (t *Tool) AttestRevision(
 		// When the VSA is issued in this same run, the provenance records
 		// the VSA control as active.
 		prov, err := t.Attester().CreateSourceProvenance(
-			ctx, branch, rev.GetCommit(), attest.WithVSAIssued(opts.VSA),
+			ctx, branch, rev.GetCommit(),
+			append([]attest.ProvenanceOption{attest.WithVSAIssued(opts.VSA)}, provOpts...)...,
 		)
 		if err != nil {
 			return nil, err
 		}
+		commitProv = prov
 
 		if opts.Provenance {
 			provenanceData, err = protojson.Marshal(prov)
@@ -592,7 +780,7 @@ func (t *Tool) AttestRevision(
 		}
 	}
 
-	// Assemble the selected attestations into the output bundle.
+	// Assemble the selected attestations.
 	var attestations [][]byte
 	if opts.Provenance {
 		attestations = append(attestations, provenanceData)
@@ -611,48 +799,54 @@ func (t *Tool) AttestRevision(
 		}
 	}
 
-	// Serialize the bundle as JSONL (one attestation per line).
-	var bundle []byte
-	for _, data := range attestations {
-		bundle = append(bundle, data...)
-		bundle = append(bundle, '\n')
-	}
+	return &revisionAttestations{
+		result: &AttestationResult{
+			Commit:         rev.GetCommit(),
+			VerifiedLevels: verifiedLevels,
+			Shortfall:      shortfall,
+		},
+		provenance: commitProv,
+		data:       attestations,
+	}, nil
+}
 
+// writeAttestations writes a JSONL bundle of attestations to the outputs
+// selected in the options.
+func writeAttestations(opts *AttestOptions, bundle []byte) error {
 	if opts.UseStdOut {
 		fmt.Printf("%s", string(bundle))
 	}
 
-	// Write the bundle to disk only when an output path was requested. The push
-	// below works from memory, so there is no longer a need for a temp file.
+	// Write the bundle to disk only when an output path was requested. Pushing
+	// works from memory, so there is no need for a temp file.
 	if opts.OutputPath != "" {
 		if err := os.WriteFile(opts.OutputPath, bundle, os.FileMode(0o600)); err != nil {
-			return nil, fmt.Errorf("writing attestations: %w", err)
+			return fmt.Errorf("writing attestations: %w", err)
 		}
 	}
+	return nil
+}
 
-	if opts.Push {
-		// Push the attestations from memory rather than re-reading the bundle
-		// file: the bundle holds the records as JSONL, which the storer's
-		// single-document parser can't ingest. Parse each signed bundle
-		// individually and store the envelopes directly.
-		var envelopes []attestation.Envelope
-		for _, data := range attestations {
-			parsed, err := envelope.Parsers.Parse(bytes.NewReader(data))
-			if err != nil {
-				return nil, fmt.Errorf("parsing attestation to push: %w", err)
-			}
-			envelopes = append(envelopes, parsed...)
+// pushRevisionAttestations publishes the attestations of a revision to the
+// stores of the agent.
+func pushRevisionAttestations(ctx context.Context, agent *collector.Agent, atts *revisionAttestations) error {
+	// Push the attestations from memory rather than re-reading the bundle
+	// file: the bundle holds the records as JSONL, which the storer's
+	// single-document parser can't ingest. Parse each signed bundle
+	// individually and store the envelopes directly.
+	var envelopes []attestation.Envelope
+	for _, data := range atts.data {
+		parsed, err := envelope.Parsers.Parse(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("parsing attestation to push: %w", err)
 		}
-
-		if err := pushAttestations(ctx, agent, envelopes); err != nil {
-			return nil, fmt.Errorf("pushing attestations: %w", err)
-		}
+		envelopes = append(envelopes, parsed...)
 	}
 
-	return &AttestationResult{
-		VerifiedLevels: verifiedLevels,
-		Shortfall:      shortfall,
-	}, nil
+	if err := pushAttestations(ctx, agent, envelopes); err != nil {
+		return fmt.Errorf("pushing attestations: %w", err)
+	}
+	return nil
 }
 
 // GetRevisionAttestations fetches the stored attestations for a revision. The

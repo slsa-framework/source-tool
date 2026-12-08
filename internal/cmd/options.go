@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/carabiner-dev/vcslocator"
@@ -372,4 +373,64 @@ type allowMergeCommitsOptions struct {
 // AddFlags adds the subcommands flags
 func (o *allowMergeCommitsOptions) AddFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().BoolVar(&o.allowMergeCommits, "allow-merge-commits", true, "Allow merge commits in the branch. The merged branch must be linear (no merge commits in it).")
+}
+
+// zeroCommit is what git (and the GitHub push event) uses as the previous
+// commit of a branch that was just created.
+const zeroCommit = "0000000000000000000000000000000000000000"
+
+// attestRevisions attests the revision in the options. When sinceCommit is
+// set, it attests every commit the branch gained after it, up to the revision,
+// oldest first. The results are in the order the commits were attested, the
+// last one is that of the revision itself.
+func attestRevisions(
+	ctx context.Context, srctool *sourcetool.Tool, ro *revisionOpts, sinceCommit string, funcs ...sourcetool.AttOpFn,
+) ([]*sourcetool.AttestationResult, error) {
+	// A new branch has no previous commit to start from.
+	if sinceCommit == "" || sinceCommit == zeroCommit {
+		result, err := srctool.AttestRevision(ctx, ro.GetBranch(), ro.GetRevision(), funcs...)
+		if err != nil {
+			return nil, err
+		}
+		return []*sourcetool.AttestationResult{result}, nil
+	}
+
+	if ro.tag != "" {
+		return nil, errors.New("a range of commits cannot be attested for a tag")
+	}
+
+	return srctool.AttestCommitRange(
+		ctx, ro.GetBranch(), &models.Commit{SHA: sinceCommit}, ro.GetCommit(), funcs...,
+	)
+}
+
+// shortfallError returns the error to exit with when any of the attested
+// commits is below the target level of the policy: an exit code of 2, or nil
+// after printing a warning when silent is set.
+func shortfallError(results []*sourcetool.AttestationResult, silent bool) error {
+	msgs := []string{}
+	for _, result := range results {
+		if result == nil || result.Shortfall == nil {
+			continue
+		}
+		msg := fmt.Sprintf(
+			"policy target level %s not met; achieved %s: %s",
+			result.Shortfall.TargetLevel, result.Shortfall.AchievedLevel, result.Shortfall.Reason,
+		)
+		// Name the commit only when there are several to tell apart.
+		if len(results) > 1 && result.Commit != nil {
+			msg = fmt.Sprintf("commit %s: %s", result.Commit.SHA, msg)
+		}
+		msgs = append(msgs, msg)
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+
+	msg := strings.Join(msgs, "; ")
+	if silent {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", msg)
+		return nil
+	}
+	return &exitError{code: 2, err: errors.New(msg)}
 }

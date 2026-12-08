@@ -6,7 +6,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -64,6 +63,7 @@ type checkLevelProvOpts struct {
 	allowMergeCommitsOptions
 	prevBundlePath       string
 	prevCommit           string
+	sinceCommit          string
 	outputUnsignedBundle string
 	outputSignedBundle   string
 	useLocalPolicy       string
@@ -85,6 +85,7 @@ func (clp *checkLevelProvOpts) AddFlags(cmd *cobra.Command) {
 	clp.allowMergeCommitsOptions.AddFlags(cmd)
 	cmd.PersistentFlags().StringVar(&clp.prevBundlePath, "prev_bundle_path", "", "Path to the file with the attestations for the previous commit (as an in-toto bundle).")
 	cmd.PersistentFlags().StringVar(&clp.prevCommit, "prev_commit", "", "The commit to check.")
+	cmd.PersistentFlags().StringVar(&clp.sinceCommit, "since_commit", "", "Attest every commit the branch gained after this one, oldest first (the tip of the branch before a push).")
 	cmd.PersistentFlags().StringVar(&clp.outputUnsignedBundle, "output_unsigned_bundle", "", "The path to write a bundle of unsigned attestations.")
 	cmd.PersistentFlags().StringVar(&clp.outputSignedBundle, "output_signed_bundle", "", "The path to write a bundle of signed attestations.")
 	cmd.PersistentFlags().StringVar(&clp.useLocalPolicy, "use_local_policy", "", "UNSAFE: Use the policy at this local path instead of the official one.")
@@ -180,8 +181,8 @@ and pushed to its remote (--push=note).
 			}
 
 			// Attest the commit passing the options
-			result, err := srctool.AttestRevision(
-				cmd.Context(), opts.GetBranch(), opts.GetRevision(),
+			results, err := attestRevisions(
+				cmd.Context(), srctool, &opts.revisionOpts, opts.sinceCommit,
 				sourcetool.WithLocalPolicy(opts.useLocalPolicy),
 				sourcetool.WithOutputPath(outputPath),
 				sourcetool.WithSign(signAttestation),
@@ -192,25 +193,15 @@ and pushed to its remote (--push=note).
 				return fmt.Errorf("attesting commit: %w", err)
 			}
 
-			fmt.Print(result.VerifiedLevels.Levels())
+			// The levels printed are those of the commit asked for, the last
+			// one attested.
+			fmt.Print(results[len(results)-1].VerifiedLevels.Levels())
 
 			// The attestations are generated (and optionally pushed) regardless
 			// of the policy outcome. If the achieved level is below the policy
 			// target return exit code 2 or just a warning when --silent-downgrade
 			// is set.
-			if result.Shortfall != nil {
-				msg := fmt.Sprintf(
-					"policy target level %s not met; achieved %s: %s",
-					result.Shortfall.TargetLevel, result.Shortfall.AchievedLevel, result.Shortfall.Reason,
-				)
-				if opts.silentDowngrade {
-					fmt.Fprintf(os.Stderr, "warning: %s\n", msg)
-					return nil
-				}
-				return &exitError{code: 2, err: errors.New(msg)}
-			}
-
-			return nil
+			return shortfallError(results, opts.silentDowngrade)
 		},
 	}
 

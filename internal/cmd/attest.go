@@ -6,7 +6,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -19,6 +18,7 @@ type attestOptions struct {
 	pushOptions
 	fromOptions
 	allowMergeCommitsOptions
+	sinceCommit     string
 	provenance      bool
 	vsa             bool
 	sign            bool
@@ -44,6 +44,7 @@ func (ao *attestOptions) AddFlags(cmd *cobra.Command) {
 	ao.pushOptions.AddFlags(cmd)
 	ao.fromOptions.AddFlags(cmd)
 	ao.allowMergeCommitsOptions.AddFlags(cmd)
+	cmd.PersistentFlags().StringVar(&ao.sinceCommit, "since-commit", "", "attest every commit the branch gained after this one, oldest first (the tip of the branch before a push)")
 	cmd.PersistentFlags().BoolVar(&ao.provenance, "provenance", true, "write the provenance attestation")
 	cmd.PersistentFlags().BoolVar(&ao.vsa, "vsa", true, "write the verification summary attestation (VSA)")
 	cmd.PersistentFlags().BoolVar(&ao.sign, "sign", true, "sign the attestations")
@@ -64,6 +65,12 @@ attest creates the source provenance and the verification summary
 attestation (VSA) for a commit or a tag. Use --provenance and --vsa to
 select which of the two are written. When the VSA is disabled the
 repository policy is not evaluated and only the provenance is produced.
+
+When several commits land in a branch at once (a fast-forward or a rebase
+merge) pass the commit the branch pointed to before in --since-commit. Every
+commit added after it, up to the revision, is then attested in order, each
+one continuing the provenance of the one before. The commit has to be in the
+first-parent history of the revision.
 
 The attestations are written to stdout as a JSONL bundle unless --output
 is given, and can be pushed to storage with --push.`,
@@ -114,8 +121,8 @@ is given, and can be pushed to storage with --push.`,
 				return fmt.Errorf("creating sourcetool: %w", err)
 			}
 
-			result, err := srctool.AttestRevision(
-				cmd.Context(), opts.GetBranch(), opts.GetRevision(),
+			results, err := attestRevisions(
+				cmd.Context(), srctool, &opts.revisionOpts, opts.sinceCommit,
 				sourcetool.WithProvenance(opts.provenance),
 				sourcetool.WithVSA(opts.vsa),
 				sourcetool.WithSign(opts.sign),
@@ -131,19 +138,7 @@ is given, and can be pushed to storage with --push.`,
 			// The attestations are generated (and optionally pushed) regardless
 			// of the policy outcome. When the achieved level is below the policy
 			// target return exit code 2, or just a warning with --silent-downgrade.
-			if result.Shortfall != nil {
-				msg := fmt.Sprintf(
-					"policy target level %s not met; achieved %s: %s",
-					result.Shortfall.TargetLevel, result.Shortfall.AchievedLevel, result.Shortfall.Reason,
-				)
-				if opts.silentDowngrade {
-					fmt.Fprintf(os.Stderr, "warning: %s\n", msg)
-					return nil
-				}
-				return &exitError{code: 2, err: errors.New(msg)}
-			}
-
-			return nil
+			return shortfallError(results, opts.silentDowngrade)
 		},
 	}
 	opts.AddFlags(attestCmd)
