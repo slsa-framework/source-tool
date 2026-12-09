@@ -19,7 +19,7 @@ import (
 	"github.com/go-git/go-git/v5/storage"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 	"github.com/go-git/go-git/v5/storage/memory"
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 
 	"github.com/slsa-framework/source-tool/pkg/auth"
 	"github.com/slsa-framework/source-tool/pkg/repo/options"
@@ -268,12 +268,12 @@ func (impl *defaultPrmImpl) CreatePullRequest(
 	}
 
 	// Create the PR spec to give it to GitHub
-	newPullRequest := &github.NewPullRequest{
+	newPullRequest := github.CreatePullRequest{
 		Title:               &propts.Title,
 		Body:                &propts.Body,
-		Head:                &headBranch, // Head must have the fork already
-		Base:                &propts.Base,
-		MaintainerCanModify: github.Ptr(true),
+		Head:                headBranch, // Head must have the fork already
+		Base:                propts.Base,
+		MaintainerCanModify: new(true),
 	}
 
 	// Create the PR on the repo

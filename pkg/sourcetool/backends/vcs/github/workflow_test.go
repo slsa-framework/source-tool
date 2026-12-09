@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 	"github.com/migueleliasweb/go-github-mock/src/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -223,12 +223,12 @@ func contentsHandler(t *testing.T, files map[string]string) http.Handler {
 		if strings.HasSuffix(r.URL.Path, "/contents/"+workflowsDir) {
 			listing := make([]*github.RepositoryContent, 0, len(files)+2)
 			listing = append(listing,
-				&github.RepositoryContent{Type: github.Ptr("dir"), Name: github.Ptr("scripts"), Path: github.Ptr(workflowsDir + "/scripts")},
-				&github.RepositoryContent{Type: github.Ptr("file"), Name: github.Ptr("README.md"), Path: github.Ptr(workflowsDir + "/README.md")},
+				&github.RepositoryContent{Type: new("dir"), Name: new("scripts"), Path: new(workflowsDir + "/scripts")},
+				&github.RepositoryContent{Type: new("file"), Name: new("README.md"), Path: new(workflowsDir + "/README.md")},
 			)
 			for name := range files {
 				listing = append(listing, &github.RepositoryContent{
-					Type: github.Ptr("file"), Name: github.Ptr(name), Path: github.Ptr(workflowsDir + "/" + name),
+					Type: new("file"), Name: new(name), Path: new(workflowsDir + "/" + name),
 				})
 			}
 			_, err := w.Write(mock.MustMarshal(listing))
@@ -242,11 +242,11 @@ func contentsHandler(t *testing.T, files map[string]string) http.Handler {
 				continue
 			}
 			_, err := w.Write(mock.MustMarshal(&github.RepositoryContent{
-				Type:     github.Ptr("file"),
-				Name:     github.Ptr(name),
-				Path:     github.Ptr(workflowsDir + "/" + name),
-				Encoding: github.Ptr("base64"),
-				Content:  github.Ptr(base64.StdEncoding.EncodeToString([]byte(content))),
+				Type:     new("file"),
+				Name:     new(name),
+				Path:     new(workflowsDir + "/" + name),
+				Encoding: new("base64"),
+				Content:  new(base64.StdEncoding.EncodeToString([]byte(content))),
 			}))
 			assert.NoError(t, err)
 			return
@@ -424,9 +424,9 @@ func TestLatestWorkflowRun(t *testing.T) {
 				assert.Equal(t, "completed", r.URL.Query().Get("status"))
 				_, err := w.Write(mock.MustMarshal(&github.WorkflowRuns{
 					WorkflowRuns: []*github.WorkflowRun{{
-						Conclusion: github.Ptr("failure"),
-						HTMLURL:    github.Ptr("https://github.com/owner/repo/actions/runs/1"),
-						HeadSHA:    github.Ptr("cad76b6e23d2717fad37a3f5a1da5feb7bfa518d"),
+						Conclusion: new("failure"),
+						HTMLURL:    new("https://github.com/owner/repo/actions/runs/1"),
+						HeadSHA:    new("cad76b6e23d2717fad37a3f5a1da5feb7bfa518d"),
 						CreatedAt:  &github.Timestamp{Time: created},
 					}},
 				}))
@@ -444,7 +444,7 @@ func TestLatestWorkflowRun(t *testing.T) {
 			name: "successful-run",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				_, err := w.Write(mock.MustMarshal(&github.WorkflowRuns{
-					WorkflowRuns: []*github.WorkflowRun{{Conclusion: github.Ptr("success")}},
+					WorkflowRuns: []*github.WorkflowRun{{Conclusion: new("success")}},
 				}))
 				assert.NoError(t, err)
 			},

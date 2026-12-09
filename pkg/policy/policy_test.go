@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v88/github" // Use v88
+	"github.com/google/go-github/v91/github" // Use v88
 	spb "github.com/in-toto/attestation/go/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1646,10 +1646,10 @@ func TestGetPolicy_Remote_SpecificFound(t *testing.T) {
 		}
 		encodedContent := base64.StdEncoding.EncodeToString(policyJSON)
 		mockFileContent := &github.RepositoryContent{
-			Type:     github.Ptr("file"),
-			Encoding: github.Ptr("base64"),
-			Content:  github.Ptr(encodedContent),
-			HTMLURL:  github.Ptr(mockPolicyPath),
+			Type:     new("file"),
+			Encoding: new("base64"),
+			Content:  new(encodedContent),
+			HTMLURL:  new(mockPolicyPath),
 		}
 		respData, err := json.Marshal(mockFileContent)
 		if err != nil {
@@ -1727,10 +1727,10 @@ func TestGetPolicy_Remote_NotFoundCases(t *testing.T) {
 					}
 					encodedContent := base64.StdEncoding.EncodeToString(policyJSON)
 					mockFileContent := &github.RepositoryContent{
-						Type:     github.Ptr("file"),
-						Encoding: github.Ptr("base64"),
-						Content:  github.Ptr(encodedContent),
-						HTMLURL:  github.Ptr(mockPolicyPath),
+						Type:     new("file"),
+						Encoding: new("base64"),
+						Content:  new(encodedContent),
+						HTMLURL:  new(mockPolicyPath),
 					}
 					respData, err := json.Marshal(mockFileContent)
 					if err != nil {
@@ -1818,10 +1818,10 @@ func TestGetPolicy_Remote_MalformedJSON(t *testing.T) {
 					}
 				} else if tt.badBase64Content {
 					mockFileContent := &github.RepositoryContent{
-						Type:     github.Ptr("file"),
-						Encoding: github.Ptr("base64"),
-						Content:  github.Ptr("this-is-not-base64"),
-						HTMLURL:  github.Ptr(mockHTMLURL),
+						Type:     new("file"),
+						Encoding: new("base64"),
+						Content:  new("this-is-not-base64"),
+						HTMLURL:  new(mockHTMLURL),
 					}
 					respData, err := json.Marshal(mockFileContent)
 					if err != nil {

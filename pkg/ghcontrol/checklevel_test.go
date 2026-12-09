@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 	"github.com/migueleliasweb/go-github-mock/src/mock"
 
 	"github.com/slsa-framework/source-tool/pkg/slsa"
@@ -37,10 +37,10 @@ func newRepoRulesets(id int64, target github.RulesetTarget, enforcement github.R
 	updatedAt time.Time, rules *github.RepositoryRulesetRules,
 ) *github.RepositoryRuleset {
 	return &github.RepositoryRuleset{
-		ID:          github.Ptr(id),
-		Target:      github.Ptr(target),
+		ID:          new(id),
+		Target:      new(target),
 		Enforcement: enforcement,
-		UpdatedAt:   github.Ptr(github.Timestamp{Time: updatedAt}),
+		UpdatedAt:   new(github.Timestamp{Time: updatedAt}),
 		Rules:       rules,
 		// ~ALL is really a tag specific thing but we don't use it for branches so let's
 		// include it all the time so that when we do check it for tags it works.
@@ -342,14 +342,14 @@ func TestGetBranchControlsRequiredChecks(t *testing.T) {
 		{
 			name: "check with invalid id",
 			checks: createRequiredChecksRules([]*github.RuleStatusCheck{
-				{Context: "check-bad", IntegrationID: github.Ptr(int64(1))},
+				{Context: "check-bad", IntegrationID: new(int64(1))},
 			}),
 			expectedControlNames: []slsa.ControlName{},
 		},
 		{
 			name: "check using Github Actions",
 			checks: createRequiredChecksRules([]*github.RuleStatusCheck{
-				{Context: "check-good", IntegrationID: github.Ptr(int64(15368))},
+				{Context: "check-good", IntegrationID: new(int64(15368))},
 			}),
 			expectedControlNames: []slsa.ControlName{"GH_REQUIRED_CHECK_check-good"},
 		},
@@ -411,7 +411,7 @@ func TestOrganizationRulesetControls(t *testing.T) {
 		{
 			target: github.RulesetTargetBranch,
 			branchRules: createRequiredChecksRules([]*github.RuleStatusCheck{
-				{Context: "check-good", IntegrationID: github.Ptr(int64(15368))},
+				{Context: "check-good", IntegrationID: new(int64(15368))},
 			}),
 			rulesetRules:    rulesForRequiredChecks(),
 			expectedControl: "GH_REQUIRED_CHECK_check-good",
@@ -420,12 +420,12 @@ func TestOrganizationRulesetControls(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(string(tt.expectedControl), func(t *testing.T) {
 			ruleset := &github.RepositoryRuleset{
-				ID:          github.Ptr(int64(456)),
-				Target:      github.Ptr(tt.target),
-				SourceType:  github.Ptr(github.RulesetSourceTypeOrganization),
+				ID:          new(int64(456)),
+				Target:      new(tt.target),
+				SourceType:  new(github.RulesetSourceTypeOrganization),
 				Source:      "example-org",
 				Enforcement: github.RulesetEnforcementActive,
-				UpdatedAt:   github.Ptr(github.Timestamp{Time: priorTime}),
+				UpdatedAt:   new(github.Timestamp{Time: priorTime}),
 				Rules:       tt.rulesetRules,
 				Conditions:  conditionsForRuleset("~ALL"),
 			}
