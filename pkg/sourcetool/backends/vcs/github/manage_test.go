@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 	"github.com/migueleliasweb/go-github-mock/src/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,8 +17,8 @@ import (
 
 func testTag(name, sha string) *github.RepositoryTag {
 	return &github.RepositoryTag{
-		Name:   github.Ptr(name),
-		Commit: &github.Commit{SHA: github.Ptr(sha)},
+		Name:   new(name),
+		Commit: &github.Commit{SHA: new(sha)},
 	}
 }
 
@@ -89,9 +89,9 @@ func TestLatestReleaseTag(t *testing.T) {
 func TestSearchPullRequestsByTitle(t *testing.T) {
 	t.Parallel()
 	openPRs := []*github.PullRequest{
-		{Number: github.Ptr(1), Title: github.Ptr("Bump something")},
-		{Number: github.Ptr(2), Title: github.Ptr(workflowUpdateCommitMessage)},
-		{Number: github.Ptr(3), Title: github.Ptr(workflowCommitMessage)},
+		{Number: new(1), Title: new("Bump something")},
+		{Number: new(2), Title: new(workflowUpdateCommitMessage)},
+		{Number: new(3), Title: new(workflowCommitMessage)},
 	}
 	for _, tc := range []struct {
 		name         string
@@ -176,7 +176,7 @@ func TestLatestActionsTag(t *testing.T) {
 			name: "missing-digest",
 			mockOption: mock.WithRequestMatch(
 				mock.GetReposTagsByOwnerByRepo,
-				[]*github.RepositoryTag{{Name: github.Ptr("v0.1.0")}},
+				[]*github.RepositoryTag{{Name: new("v0.1.0")}},
 			),
 			mustErr: true,
 		},

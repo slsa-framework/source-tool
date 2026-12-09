@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 	"github.com/migueleliasweb/go-github-mock/src/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -40,9 +40,9 @@ func TestWithAuthToken(t *testing.T) {
 func mergeTestConnection(t *testing.T, parents []string, total int, compare ...[]*github.RepositoryCommit) *GitHubConnection {
 	t.Helper()
 
-	commit := &github.Commit{SHA: github.Ptr("merge")}
+	commit := &github.Commit{SHA: new("merge")}
 	for _, p := range parents {
-		commit.Parents = append(commit.Parents, &github.Commit{SHA: github.Ptr(p)})
+		commit.Parents = append(commit.Parents, &github.Commit{SHA: new(p)})
 	}
 
 	compareHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +63,7 @@ func mergeTestConnection(t *testing.T, parents []string, total int, compare ...[
 			commits = compare[page-1]
 		}
 		_, err := w.Write(mock.MustMarshal(&github.CommitsComparison{
-			TotalCommits: github.Ptr(total),
+			TotalCommits: new(total),
 			Commits:      commits,
 		}))
 		if err != nil {
@@ -87,9 +87,9 @@ func mergeTestConnection(t *testing.T, parents []string, total int, compare ...[
 func testCommits(numParents ...int) []*github.RepositoryCommit {
 	commits := make([]*github.RepositoryCommit, 0, len(numParents))
 	for i, n := range numParents {
-		c := &github.RepositoryCommit{SHA: github.Ptr(fmt.Sprintf("feature%d", i))}
+		c := &github.RepositoryCommit{SHA: new(fmt.Sprintf("feature%d", i))}
 		for j := range n {
-			c.Parents = append(c.Parents, &github.Commit{SHA: github.Ptr(fmt.Sprintf("parent%d-%d", i, j))})
+			c.Parents = append(c.Parents, &github.Commit{SHA: new(fmt.Sprintf("parent%d-%d", i, j))})
 		}
 		commits = append(commits, c)
 	}

@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 	"golang.org/x/mod/semver"
 
 	"github.com/slsa-framework/source-tool/pkg/repo"

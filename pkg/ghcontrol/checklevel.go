@@ -11,7 +11,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/google/go-github/v88/github"
+	"github.com/google/go-github/v91/github"
 
 	"github.com/slsa-framework/source-tool/pkg/slsa"
 	"github.com/slsa-framework/source-tool/pkg/sourcetool/models"
@@ -261,7 +261,7 @@ func (ghc *GitHubConnection) EnableBranchRules(ctx context.Context) error {
 	// Create the SLSA ruleset
 	if _, resp, err := ghc.Client().Repositories.CreateRuleset(ctx, ghc.Owner(), ghc.Repo(), github.RepositoryRuleset{
 		Name:         "SLSA Branch Controls",
-		Target:       github.Ptr(github.RulesetTargetBranch),
+		Target:       new(github.RulesetTargetBranch),
 		Enforcement:  EnforcementActive,
 		BypassActors: []*github.BypassActor{},
 		Conditions: &github.RepositoryRulesetConditions{
@@ -288,7 +288,7 @@ func (ghc *GitHubConnection) EnableBranchRules(ctx context.Context) error {
 // protection on all branches.
 func (ghc *GitHubConnection) EnableTagRules(ctx context.Context) error {
 	allRules, _, err := ghc.Client().Repositories.GetAllRulesets(
-		ctx, ghc.Owner(), ghc.Repo(), &github.RepositoryListRulesetsOptions{IncludesParents: github.Ptr(true)},
+		ctx, ghc.Owner(), ghc.Repo(), &github.RepositoryListRulesetsOptions{IncludesParents: new(true)},
 	)
 	if err != nil {
 		return fmt.Errorf("fetching tag rules: %w", err)
@@ -305,7 +305,7 @@ func (ghc *GitHubConnection) EnableTagRules(ctx context.Context) error {
 	// Create the SLSA ruleset
 	if _, resp, err := ghc.Client().Repositories.CreateRuleset(ctx, ghc.Owner(), ghc.Repo(), github.RepositoryRuleset{
 		Name:         "SLSA Tag Controls",
-		Target:       github.Ptr(github.RulesetTargetTag),
+		Target:       new(github.RulesetTargetTag),
 		Enforcement:  EnforcementActive,
 		BypassActors: []*github.BypassActor{},
 		Conditions: &github.RepositoryRulesetConditions{
@@ -384,7 +384,7 @@ func (ghc *GitHubConnection) GetBranchControls(ctx context.Context, ref string) 
 	controls.AddControl(requiredCheckControls...)
 
 	// Check the tag rules.
-	allRulesets, _, err := ghc.Client().Repositories.GetAllRulesets(ctx, ghc.Owner(), ghc.Repo(), &github.RepositoryListRulesetsOptions{IncludesParents: github.Ptr(true)})
+	allRulesets, _, err := ghc.Client().Repositories.GetAllRulesets(ctx, ghc.Owner(), ghc.Repo(), &github.RepositoryListRulesetsOptions{IncludesParents: new(true)})
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +434,7 @@ func (ghc *GitHubConnection) GetTagControls(ctx context.Context, commit, ref str
 		Controls:       &slsa.ControlSet{},
 	}
 
-	allRulesets, _, err := ghc.Client().Repositories.GetAllRulesets(ctx, ghc.Owner(), ghc.Repo(), &github.RepositoryListRulesetsOptions{IncludesParents: github.Ptr(true)})
+	allRulesets, _, err := ghc.Client().Repositories.GetAllRulesets(ctx, ghc.Owner(), ghc.Repo(), &github.RepositoryListRulesetsOptions{IncludesParents: new(true)})
 	if err != nil {
 		return nil, fmt.Errorf("getting repository rules from API: %w", err)
 	}
