@@ -78,7 +78,7 @@ jobs:
       id-token: write # sigstore keyless signing
       actions: read   # read the run's jobs
       contents: read
-    uses: slsa-framework/actions/.github/workflows/attest_actions.yml@4b2114c4378d0f2bfb0ae99dbb6958bfc44d3a98 # v0.2.1
+    uses: slsa-framework/actions/.github/workflows/attest_actions.yml@319b4deaa17afa912337a6f797b78fbe611eaf0a # v0.2.3
     with:
       watch-jobs: release
       collect-artifacts: false
