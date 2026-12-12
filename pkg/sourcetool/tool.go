@@ -298,6 +298,12 @@ func (t *Tool) createPolicy(r *models.Repository, branch *models.Branch, control
 		if err != nil {
 			return nil, fmt.Errorf("could not compute eligible_since: %w", err)
 		}
+		// ComputeEligibleSince returns nil when the branch is missing some
+		// of the controls required for the level. This happens on the
+		// level 1 fallback, in that case we leave the date unset.
+		if eligibleSince == nil {
+			eligibleSince = &time.Time{}
+		}
 	}
 
 	p := &policy.RepoPolicy{
@@ -315,8 +321,10 @@ func (t *Tool) createPolicy(r *models.Repository, branch *models.Branch, control
 	tagHygiene := controls.GetActiveControls().GetControl(slsa.SLSA_SOURCE_SCS_PROTECTED_REFS)
 	if tagHygiene != nil {
 		p.ProtectedTag = &policy.ProtectedTag{
-			Since:      timestamppb.New(*tagHygiene.GetSince()),
 			TagHygiene: true,
+		}
+		if since := tagHygiene.GetSince(); since != nil {
+			p.ProtectedTag.Since = timestamppb.New(*since)
 		}
 	}
 	return p, nil

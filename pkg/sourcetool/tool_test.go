@@ -720,3 +720,32 @@ func TestIsAttested(t *testing.T) {
 		})
 	}
 }
+
+// A branch that falls back to level 1 without all of the level 1 controls
+// has no eligible since date. This used to panic.
+func TestCreatePolicyMissingControls(t *testing.T) {
+	t.Parallel()
+	repo := &models.Repository{Hostname: "github.com", Path: "example/repo"}
+	branch := &models.Branch{Name: "main", Repository: repo}
+
+	for _, tc := range []struct {
+		name     string
+		controls *slsa.ControlSet
+		tags     bool
+	}{
+		{"nil-controls", nil, false},
+		{"no-controls", &slsa.ControlSet{}, false},
+		{"tag-hygiene-without-since", &slsa.ControlSet{Controls: []*slsa.Control{
+			{Name: slsa.SLSA_SOURCE_SCS_PROTECTED_REFS, State: slsa.StateActive},
+		}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := (&Tool{}).createPolicy(repo, branch, tc.controls)
+			require.NoError(t, err)
+			require.Len(t, p.GetProtectedBranches(), 1)
+			require.Equal(t, string(slsa.SlsaSourceLevel1), p.GetProtectedBranches()[0].GetTargetSlsaSourceLevel())
+			require.Equal(t, tc.tags, p.GetProtectedTag().GetTagHygiene())
+		})
+	}
+}
