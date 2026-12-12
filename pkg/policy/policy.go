@@ -266,6 +266,11 @@ func (pe *PolicyEvaluator) CreateLocalPolicy(ctx context.Context, repo *models.R
 		if err != nil {
 			return "", fmt.Errorf("could not compute eligible since: %w", err)
 		}
+		// nil means the controls required for the level are not all
+		// there (the level 1 fallback), leave the date unset.
+		if eligibleSince == nil {
+			eligibleSince = &time.Time{}
+		}
 	}
 
 	p := RepoPolicy{
@@ -285,8 +290,10 @@ func (pe *PolicyEvaluator) CreateLocalPolicy(ctx context.Context, repo *models.R
 	tagHygiene := controls.GetControl(slsa.SLSA_SOURCE_SCS_PROTECTED_REFS)
 	if tagHygiene != nil {
 		p.ProtectedTag = &ProtectedTag{
-			Since:      timestamppb.New(*tagHygiene.GetSince()),
 			TagHygiene: true,
+		}
+		if since := tagHygiene.GetSince(); since != nil {
+			p.ProtectedTag.Since = timestamppb.New(*since)
 		}
 	}
 	data, err := json.MarshalIndent(&p, "", "  ")
