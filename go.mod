@@ -3,10 +3,10 @@ module github.com/slsa-framework/source-tool
 go 1.27.3
 
 require (
-	github.com/carabiner-dev/vcslocator v0.5.2
+	github.com/carabiner-dev/vcslocator v0.5.3
 	github.com/fatih/color v1.19.0
 	github.com/go-git/go-billy/v5 v5.9.2
-	github.com/go-git/go-git/v5 v5.19.4
+	github.com/go-git/go-git/v5 v5.19.5
 	github.com/google/go-github/v91 v91.0.0
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/go-retryablehttp v0.7.8
